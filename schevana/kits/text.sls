@@ -12,7 +12,7 @@
           (only (schevana core) draw-text font font-advance font-face-for
                 font-file-ascender font-file-descender font-file-pages
                 font-file-upem font-line-height font-ready font-size get-font
-                text-width))
+                text-width with-halves))
 
   (library-layer kits)
 
@@ -70,10 +70,14 @@
   (define (text-widest strs font)
     (apply max 0 (map (lambda (s) (text-width s font)) strs)))
 
-  ;; Draws str centered in a box.
+  ;; Draws str centered in a box: in whole pixels, with the half pixel that
+  ;; an odd gap leaves made a move, so that it allocates nothing.
   (define (text-draw-centered x y w h str color font)
-    (let ([tw (text-width str font)] [th (font-line-height font)])
-      (draw-text (+ x (/ (- w tw) 2)) (+ y (/ (- h th) 2)) str color font)))
+    (let ([gx (- w (text-width str font))] [gy (- h (font-line-height font))])
+      (if (and (fixnum? gx) (fixnum? gy))
+          (with-halves ((fxand gx 1) (fxand gy 1))
+            (draw-text (+ x (fxsra gx 1)) (+ y (fxsra gy 1)) str color font))
+          (draw-text (+ x (/ gx 2)) (+ y (/ gy 2)) str color font))))
 
   ;; str cut to as many characters as w pixels could show (no glyph but a
   ;; zero-width one is narrower than about a pixel): all a fit measures.
@@ -89,14 +93,20 @@
         (text-fit-cut str max-w (car measure))
         (let ([f (get-font font)]
               [kept (eq-hashtable-ref text-fit-cuts str #f)])
-          (if (and kept (eqv? (vector-ref kept 0) max-w)
-                   (eq? (vector-ref kept 1) f))
-              (vector-ref kept 2)
-              (let ([s (text-fit-cut str max-w
-                                     (lambda (s) (text-width s font)))])
-                (unless (eq? s str)
-                  (eq-hashtable-set! text-fit-cuts str (vector max-w f s)))
-                s)))))
+          (cond
+            [(and kept (eqv? (vector-ref kept 0) max-w)
+                  (eq? (vector-ref kept 1) f))
+             (vector-ref kept 2)]
+            ;; what fits is measured with no closure to make, and only
+            ;; when it is short enough to fit at all (text-within)
+            [(and (<= (string-length str) (+ 1 (max 0 (exact (floor max-w)))))
+                  (<= (text-width str f) max-w))
+             str]
+            [else
+             (let ([s (text-fit-cut str max-w
+                                    (lambda (s) (text-width s font)))])
+               (eq-hashtable-set! text-fit-cuts str (vector max-w f s))
+               s)]))))
 
   ;; What text-fit cut, by the string it was given: the width and the font
   ;; it was cut for, and the cut, so that a label drawn again as wide is

@@ -13,7 +13,8 @@
     gpu-image-make-target gpu-image-release! gpu-atlas-image gpu-list-new
     gpu-list-release! make-gpu-buffer gpu-buffer-set! gpu-buffer-release!
     gpu-buffer-read! *gpu-reads* gpu-buffer-read-then! gpu-reads-send!
-    gpu-make-call gpu-compute! *gpu-computes* gpu-compute-soon! gpu-take-asks!
+    gpu-buffer-words gpu-word-set! gpu-compute! *gpu-computes*
+    gpu-compute-soon! gpu-take-asks!
     gpu-asks-pending? gpu-computes-send! gpu-frame-free! gpu-publish
     gpu-wakes)
   (import (chezscheme)

@@ -146,6 +146,20 @@ style's vertical scroll bar is drawn across this way, its light still
 from the top left): boxes, lines, polygons, circles and clips trade, and
 text, images and shadows are drawn where they are.
 
+A move by half a pixel is `with-halves`, which takes whole numbers of
+half pixels. A fraction such as 13/2 is a number Chez allocates, and so is
+every sum made from it, while the move is made in device units, so
+whatever is centered in an odd gap lands exactly on the half pixel at
+any scale and allocates nothing.
+
+```scheme
+(define (draw-centered win w h)
+  (let ([gap (- 31 (font-line-height 'ui))])   ; odd: half a pixel over
+    (with-halves (0 (fxand gap 1))
+      (draw-text 10 (fxsra gap 1) "centered in 31" 'text 'ui))))
+(open-window "Centered" 'size '(200 . 31) 'draw draw-centered)
+```
+
 ## Gradients and patterns
 
 A gradient or a stipple can go wherever a color can: in a fill, a line or

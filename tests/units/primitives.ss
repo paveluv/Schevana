@@ -299,6 +299,23 @@
                    (set! seen (cons (draw-scale) seen)))))
          (equal? seen '(2.0 1.0 2.0))))
 
+(check "with-halves moves what it draws by half pixels, as a translation \
+        by halves does, at any scale"
+       (for-all
+        (lambda (s)
+          (let ([shapes (lambda ()
+                          (fill-box 2 1 7 5 #x204060 2)
+                          (draw-line 1 12 18 15 #x802010 1.5)
+                          (draw-text 3 6 "Ag" #x000000 'ui))])
+            (same-drawing? 24 20 s
+                           (lambda ()
+                             (fill-box 0 0 24 20 #xffffff)
+                             (with-halves (1 3) (shapes)))
+                           (lambda ()
+                             (fill-box 0 0 24 20 #xffffff)
+                             (with-translation (1/2 3/2) (shapes))))))
+        '(1 1.25 1.5 2)))
+
 (check "with-turn turns what it draws clockwise on the screen, \
         then no more"
        (same-drawing? 10 10 1

@@ -340,13 +340,18 @@
 
   ;; Draws thunk inside a container: a dialog, a field, a list, a tooltip,
   ;; a menu, a bar or a toast. A style colors what sits there by its
-  ;; settings for that place: 'places ((dialog key value ...) ...).
-  (define (with-place place thunk)
-    (if (assq place (theme 'places))
-        (fluid-let ([*theme* (apply style-theme (theme 'window-style) place
-                                    (theme 'theme-extra))])
-          (thunk))
-        (thunk)))
+  ;; settings for that place: 'places ((dialog key value ...) ...). With
+  ;; proc and arg, it calls (proc arg): a proc made once, so that a draw
+  ;; makes no closure.
+  (define with-place
+    (case-lambda
+      [(place thunk) (with-place place (lambda (t) (t)) thunk)]
+      [(place proc arg)
+       (if (assq place (theme 'places))
+           (fluid-let ([*theme* (apply style-theme (theme 'window-style) place
+                                       (theme 'theme-extra))])
+             (proc arg))
+           (proc arg))]))
 
   ;;; ------------------------------------------------------------------
   ;;; the layers

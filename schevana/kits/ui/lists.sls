@@ -24,10 +24,11 @@
   (import (chezscheme)
           (only (schevana base) at-load clamp define-hook filter-map
                 library-layer list-index plist-ref)
-          (only (schevana core) alpha current-window define-part draw-text
-                fill-box font-line-height invalidate! plist-remove point-in?
-                stroke-box text-width theme theme-default! theme-rule
-                window-hover with-clip with-place with-transpose)
+          (only (schevana core) alpha color-default! current-window
+                define-part draw-text fill-box font-line-height invalidate!
+                plist-remove point-in? stroke-box text-width theme
+                theme-default! theme-rule window-hover with-clip with-place
+                with-transpose)
           (only (schevana kits text) text-fit)
           (schevana kits ui base)
           (schevana kits ui controls)
@@ -348,101 +349,165 @@
   ;; press on it; and 'resize, how a drag resizes the columns, pair or
   ;; shift, by default the style's (table-resize).
   (define (ui-table ui id x y w h columns rows selected on-select cell . opts)
-    (with-place 'list
-      (lambda ()
-        (let* (;; the scroll view's rect, its bar in a margin the content keeps
-               [sx x] [sw w]
-               [x (+ sx (ui-scrollbar-inset 'left))]
-               [w (ui-table-room sw)]
-               [columns (ui-table-columns ui id columns)]
-               [left (ui-table-left columns w)]
-               [hh (ui-table-header-height)] [rh (ui-table-row-height)]
-               [sort (plist-ref opts 'sort #f)]
-               [on-sort (plist-ref opts 'on-sort (lambda (k) #f))]
-               [on-open (plist-ref opts 'on-open (lambda (r) #f))]
-               [on-menu (plist-ref opts 'on-menu (lambda (r x y) #f))]
-               [checked (plist-ref opts 'checked #f)]
-               [on-check (plist-ref opts 'on-check (lambda (r) #f))]
-               [doc (if (plist-ref opts 'on-menu #f)
-                        '((L . "Select") (R . "Menu"))
-                        '((L . "Select")))]
-               ;; each column's flags, found once a draw
-               [col-flags (map ui-column-flags columns)]
-               ;; the checkboxes' lane, before the first cell
-               [box (ui-checkbox-box)]
-               [lane (if checked (+ (ui-table-cell-inset) box) 0)]
-               [body (ui-id ui id 'body)] [view-h (max 0 (- h hh))]
-               [i (and (plist-ref opts 'reveal #f)
-                       (list-index (lambda (r) (eq? r selected)) rows))]
-               [n (length rows)])
-          (ui-table-headings! ui id sx sw x y hh columns left sort on-sort
-                              (+ x lane) (plist-ref opts 'resize #f))
-          (when i (ui-reveal! ui body (* i rh) (* (+ i 1) rh) view-h))
-          (ui-memo! ui (ui-id ui id 'page)
-                    (max 1 (exact (floor (/ view-h rh)))))
-          (ui-scroll ui body sx (+ y hh) sw view-h
-            (lambda (top)
-              (let* ([vy (+ y hh)]
-                     [first (max 0 (exact (floor (/ (- vy top) rh))))]
-                     ;; one handler for every row, which a press finds by
-                     ;; its place
-                     [on (lambda (ev)
-                           (and (eq? (car ev) 'press)
-                                (let ([k (exact (floor (/ (- (caddr ev) top)
-                                                          rh)))])
-                                  (and (< -1 k n)
-                                       (let ([row (list-ref rows k)])
-                                         (case (list-ref ev 3)
-                                           [(left)
-                                            (on-select row)
-                                            (when (>= (list-ref ev 4) 2)
-                                              (on-open row))
-                                            #t]
-                                           [(right)
-                                            (on-menu row (cadr ev) (caddr ev))
-                                            #t]
-                                           [else #f]))))))])
-                (let loop ([i first]
-                           [rs (if (< first n) (list-tail rows first) '())])
-                  (unless (or (null? rs) (>= (+ top (* i rh)) (+ vy view-h)))
-                    (let* ([row (car rs)] [ry (+ top (* i rh))]
-                           [rid (ui-id ui id 'row i)]
-                           [r (ui-region!* ui rid x ry w rh on #f
-                                           (plist-ref opts 'tip #f) #f #f doc
-                                           #f)]
-                           [flags (ui-flags* ui rid (if (eq? row selected)
-                                                        '(selected)
-                                                        '()))])
-                      (ui-region-item-set! r row)
-                      (ui-draw-table-row x ry w rh flags)
-                      (when checked
-                        (let ([state (checked row)] [cid (ui-id ui id 'check i)]
-                              [bx (+ x (ui-table-cell-inset))])
-                          (unless (eq? state 'fixed)
-                            (ui-pressable! ui cid (- bx 4) ry (+ box 8) rh
-                                           (lambda () (on-check row)) '()
-                                           '(focus keep) '((L . "Check"))))
-                          (ui-draw-checkbox bx ry box rh
-                                            (ui-flags* ui cid
-                                                       (case state
-                                                         [(fixed)
-                                                          '(checked disabled)]
-                                                         [(#f) '()]
-                                                         [else '(checked)]))
-                                            #f)))
-                      (let cells ([cs columns] [fs col-flags] [cx x] [in lane])
-                        (unless (null? cs)
-                          (let ([cw (ui-table-width (car cs) (null? (cdr cs))
-                                                    left)])
-                            (cell row (caar cs) (+ cx in) ry (- cw in) rh
-                                  (if (null? flags)
-                                      (car fs)
-                                      (append flags (car fs))))
-                            (cells (cdr cs) (cdr fs) (+ cx cw) 0))))
-                      (when (eq? row selected)
-                        (ui-draw-highlight-over x ry w rh '())))
-                    (loop (+ i 1) (cdr rs)))))
-              (+ top (* n rh))))))))
+    (let ([t (ui-table-view-of ui id)])
+      (ui-table-view-ui-set! t ui)
+      (ui-table-view-id-set! t id)
+      (ui-table-view-sx-set! t x)
+      (ui-table-view-y-set! t y)
+      (ui-table-view-sw-set! t w)
+      (ui-table-view-h-set! t h)
+      (ui-table-view-columns-set! t columns)
+      (ui-table-view-rows-set! t rows)
+      (ui-table-view-selected-set! t selected)
+      (ui-table-view-on-select-set! t on-select)
+      (ui-table-view-cell-set! t cell)
+      (ui-table-view-opts-set! t opts)
+      (with-place 'list ui-table-draw t)))
+
+  ;; What a table's body, its rows and its handlers read: made once for the
+  ;; table, kept in its ui, and filled again at each draw, so that a draw
+  ;; makes no closure.
+  (define-record-type ui-table-view
+    (nongenerative schevana-ui-table-view-1)
+    (fields (mutable ui) (mutable id) (mutable sx) (mutable y) (mutable sw)
+            (mutable h) (mutable columns) (mutable rows) (mutable selected)
+            (mutable on-select) (mutable cell) (mutable opts)
+            ;; as the draw finds them
+            (mutable x) (mutable w) (mutable left) (mutable hh) (mutable rh)
+            (mutable view-h) (mutable n) (mutable checked) (mutable lane)
+            (mutable box) (mutable doc) (mutable on-open) (mutable on-menu)
+            (mutable on-check)))
+
+  (define (ui-table-view-of ui id)
+    (let ([key (ui-id ui id 'view)])
+      (or (ui-memo ui key #f)
+          (let ([t (make-ui-table-view #f #f 0 0 0 0 '() '() #f #f #f '() 0 0
+                                       0 0 1 0 0 #f 0 0 '() #f #f #f)])
+            (ui-memo! ui key t)
+            t))))
+
+  (define (ui-table-draw t)
+    (let* (;; the scroll view's rect, its bar in a margin the content keeps
+           [ui (ui-table-view-ui t)] [id (ui-table-view-id t)]
+           [sx (ui-table-view-sx t)] [sw (ui-table-view-sw t)]
+           [y (ui-table-view-y t)] [h (ui-table-view-h t)]
+           [rows (ui-table-view-rows t)] [opts (ui-table-view-opts t)]
+           [x (+ sx (ui-scrollbar-inset 'left))]
+           [w (ui-table-room sw)]
+           [columns (ui-table-columns ui id (ui-table-view-columns t))]
+           [left (ui-table-left columns w)]
+           [hh (ui-table-header-height)] [rh (ui-table-row-height)]
+           [checked (plist-ref opts 'checked #f)]
+           ;; the checkboxes' lane, before the first cell
+           [box (ui-checkbox-box)]
+           [lane (if checked (+ (ui-table-cell-inset) box) 0)]
+           [body (ui-id ui id 'body)] [view-h (max 0 (- h hh))]
+           [i (and (plist-ref opts 'reveal #f)
+                   (let ([selected (ui-table-view-selected t)])
+                     (list-index (lambda (r) (eq? r selected)) rows)))]
+           [n (length rows)])
+      (ui-table-view-x-set! t x)
+      (ui-table-view-w-set! t w)
+      (ui-table-view-columns-set! t columns)
+      (ui-table-view-left-set! t left)
+      (ui-table-view-hh-set! t hh)
+      (ui-table-view-rh-set! t rh)
+      (ui-table-view-view-h-set! t view-h)
+      (ui-table-view-n-set! t n)
+      (ui-table-view-checked-set! t checked)
+      (ui-table-view-lane-set! t lane)
+      (ui-table-view-box-set! t box)
+      (ui-table-view-doc-set! t (if (plist-ref opts 'on-menu #f)
+                                    '((L . "Select") (R . "Menu"))
+                                    '((L . "Select"))))
+      (ui-table-view-on-open-set! t (plist-ref opts 'on-open ui-table-ignore))
+      (ui-table-view-on-menu-set! t (plist-ref opts 'on-menu ui-table-ignore))
+      (ui-table-view-on-check-set! t (plist-ref opts 'on-check ui-table-ignore))
+      (ui-table-headings! ui id sx sw x y hh columns left
+                          (plist-ref opts 'sort #f)
+                          (plist-ref opts 'on-sort ui-table-ignore)
+                          (+ x lane) (plist-ref opts 'resize #f))
+      (when i (ui-reveal! ui body (* i rh) (* (+ i 1) rh) view-h))
+      (ui-memo! ui (ui-id ui id 'page) (max 1 (exact (div view-h rh))))
+      (ui-scroll* ui body sx (+ y hh) sw view-h ui-table-rows t)))
+
+  (define (ui-table-ignore . args) #f)
+
+  ;; Draws a table's rows in view, from top, and returns where they end.
+  (define (ui-table-rows top t)
+    (let* ([ui (ui-table-view-ui t)] [id (ui-table-view-id t)]
+           [x (ui-table-view-x t)] [w (ui-table-view-w t)]
+           [rh (ui-table-view-rh t)] [n (ui-table-view-n t)]
+           [rows (ui-table-view-rows t)] [selected (ui-table-view-selected t)]
+           [opts (ui-table-view-opts t)] [checked (ui-table-view-checked t)]
+           [box (ui-table-view-box t)] [lane (ui-table-view-lane t)]
+           [columns (ui-table-view-columns t)] [left (ui-table-view-left t)]
+           [cell (ui-table-view-cell t)]
+           [vy (+ (ui-table-view-y t) (ui-table-view-hh t))]
+           [view-h (ui-table-view-view-h t)]
+           [first (max 0 (exact (div (- vy top) rh)))])
+      (let loop ([i first] [rs (if (< first n) (list-tail rows first) '())])
+        (unless (or (null? rs) (>= (+ top (* i rh)) (+ vy view-h)))
+          (let* ([row (car rs)] [ry (+ top (* i rh))]
+                 [rid (ui-id ui id 'row i)]
+                 [r (ui-region!* ui rid x ry w rh ui-table-row-event #f
+                                 (plist-ref opts 'tip #f) #f #f
+                                 (ui-table-view-doc t) #f)]
+                 [flags (ui-flags* ui rid (if (eq? row selected)
+                                              '(selected)
+                                              '()))])
+            (ui-region-item-set! r row)
+            (ui-draw-table-row x ry w rh flags)
+            (when checked
+              (let ([state (checked row)] [cid (ui-id ui id 'check i)]
+                    [bx (+ x (ui-table-cell-inset))])
+                (unless (eq? state 'fixed)
+                  (ui-region-item-set!
+                   (ui-region!* ui cid (- bx 4) ry (+ box 8) rh
+                                ui-table-check-event 'keep #f #f #f
+                                '((L . "Check")) #f)
+                   row))
+                (ui-draw-checkbox bx ry box rh
+                                  (ui-flags* ui cid
+                                             (case state
+                                               [(fixed) '(checked disabled)]
+                                               [(#f) '()]
+                                               [else '(checked)]))
+                                  #f)))
+            (let cells ([cs columns] [cx x] [in lane])
+              (unless (null? cs)
+                (let ([cw (ui-table-width (car cs) (null? (cdr cs)) left)]
+                      [fs (ui-column-flags (car cs))])
+                  (cell row (caar cs) (+ cx in) ry (- cw in) rh
+                        (if (null? flags) fs (append flags fs)))
+                  (cells (cdr cs) (+ cx cw) 0))))
+            (when (eq? row selected)
+              (ui-draw-highlight-over x ry w rh '())))
+          (loop (+ i 1) (cdr rs))))
+      (+ top (* n rh))))
+
+  ;; A row's handler and its checkbox's, made once: the row is the region's
+  ;; item, and what a press does is the table's (its id is the region's
+  ;; first).
+  (define (ui-table-row-event ev r)
+    (and (eq? (car ev) 'press)
+         (let ([t (ui-table-view-of (ui-region-ui r) (car (ui-region-id r)))]
+               [row (ui-region-item r)])
+           (case (list-ref ev 3)
+             [(left)
+              ((ui-table-view-on-select t) row)
+              (when (>= (list-ref ev 4) 2) ((ui-table-view-on-open t) row))
+              #t]
+             [(right)
+              ((ui-table-view-on-menu t) row (cadr ev) (caddr ev))
+              #t]
+             [else #f]))))
+
+  (define (ui-table-check-event ev r)
+    (and (ui-pressed? ev '())
+         (let ([t (ui-table-view-of (ui-region-ui r) (car (ui-region-id r)))])
+           ((ui-table-view-on-check t) (ui-region-item r))
+           #t)))
 
   ;; Returns the new row index for a key, or #f for any other key: Up and
   ;; Down move by 1, Page Up and Page Down by page, Home goes to 0 and End to
@@ -467,7 +532,8 @@
   ;; default. The kit keeps those widths while the window is open.
   (define (ui-table-columns ui id columns)
     (define (dragged c) (ui-memo ui (ui-id ui id 'width (car c)) #f))
-    (if (exists dragged columns)
+    (if (let any ([cs columns])
+          (and (pair? cs) (or (dragged (car cs)) (any (cdr cs)))))
         (map (lambda (c)
                (let ([w (dragged c)])
                  (if w (cons* (car c) (cadr c) w (cdddr c)) c)))
@@ -542,43 +608,74 @@
                [pair? (eq? resize 'pair)]
                [next (ui-id ui id 'width (caadr cs))]
                [both (+ cw (ui-table-width (cadr cs) (null? (cddr cs)) left))]
-               [hid (ui-id ui id 'handle key)])
-          (ui-region!* ui hid (- line 3) y 6 h
-            (lambda (ev)
-              (case (car ev)
-                [(press)
-                 (and (eq? (list-ref ev 3) 'left)
-                      (begin
-                        (if (>= (list-ref ev 4) 2)
-                            (begin
-                              (hashtable-delete! (ui-state-memo ui) width)
-                              (when pair?
-                                (hashtable-delete! (ui-state-memo ui) next)))
-                            (ui-memo! ui grab (- (cadr ev) line)))
-                        #t))]
-                [(drag)
-                 (let* ([least (ui-table-column-min)]
-                        [new (max least
-                                  (exact (round (- (cadr ev) (ui-memo ui grab 0)
-                                                   cx))))]
-                        [new (if pair? (min new (- both least)) new)])
-                   (and (< (cadddr ev) 2) (not (= new cw))
-                        (begin
-                          (ui-memo! ui width new)
-                          (when pair? (ui-memo! ui next (- both new)))
-                          #t)))]
-                [else #f]))
-            'keep #f 'resize-ew #f
-            '((L . "Resize column") (L2 . "Default width")) #f)
+               [hid (ui-id ui id 'handle key)]
+               ;; what the handle's handler reads: made once for it
+               [v (let ([key (ui-id ui hid 'state)])
+                    (or (ui-memo ui key #f)
+                        (let ([v (make-vector 8 #f)])
+                          (ui-memo! ui key v)
+                          v)))])
+          (vector-set! v 0 line)
+          (vector-set! v 1 cx)
+          (vector-set! v 2 cw)
+          (vector-set! v 3 both)
+          (vector-set! v 4 width)
+          (vector-set! v 5 next)
+          (vector-set! v 6 grab)
+          (vector-set! v 7 pair?)
+          (ui-region-item-set!
+           (ui-region!* ui hid (- line 3) y 6 h ui-table-handle-event 'keep #f
+                        'resize-ew #f
+                        '((L . "Resize column") (L2 . "Default width")) #f)
+           v)
           (let* ([flags (ui-flags* ui hid '())]
                  [hot? (or (memq 'hover flags) (memq 'pressed flags))])
             (when (ui-table-divider-shown? row-hover? hot?)
               (ui-draw-table-divider line y h flags)))
           (loop (cdr cs) line)))))
 
+  ;; A handle's handler, made once: what it reads is its region's item,
+  ;; #(line cx cw both width next grab pair?), as ui-table-handles! fills it.
+  (define (ui-table-handle-event ev r)
+    (let* ([ui (ui-region-ui r)] [v (ui-region-item r)]
+           [line (vector-ref v 0)] [cx (vector-ref v 1)] [cw (vector-ref v 2)]
+           [both (vector-ref v 3)] [width (vector-ref v 4)]
+           [next (vector-ref v 5)] [grab (vector-ref v 6)]
+           [pair? (vector-ref v 7)])
+      (case (car ev)
+        [(press)
+         (and (eq? (list-ref ev 3) 'left)
+              (begin
+                (if (>= (list-ref ev 4) 2)
+                    (begin
+                      (hashtable-delete! (ui-state-memo ui) width)
+                      (when pair? (hashtable-delete! (ui-state-memo ui) next)))
+                    (ui-memo! ui grab (- (cadr ev) line)))
+                #t))]
+        [(drag)
+         (let* ([least (ui-table-column-min)]
+                [new (max least
+                          (exact (round (- (cadr ev) (ui-memo ui grab 0) cx))))]
+                [new (if pair? (min new (- both least)) new)])
+           (and (< (cadddr ev) 2) (not (= new cw))
+                (begin
+                  (ui-memo! ui width new)
+                  (when pair? (ui-memo! ui next (- both new)))
+                  #t)))]
+        [else #f])))
+
   ;; A column's flags, apart from its tooltip; and its tooltip (the string
-  ;; among them), or #f.
-  (define (ui-column-flags c) (filter symbol? (cdddr c)))
+  ;; among them), or #f. The flags of a column with a tooltip are kept, by
+  ;; the column, so that a table drawn again makes none.
+  (define (ui-column-flags c)
+    (let ([fs (cdddr c)])
+      (if (exists string? fs)
+          (or (eq-hashtable-ref ui-column-flag-lists c #f)
+              (let ([kept (filter symbol? fs)])
+                (eq-hashtable-set! ui-column-flag-lists c kept)
+                kept))
+          fs)))
+  (define ui-column-flag-lists (make-weak-eq-hashtable))
   (define (ui-column-tip c) (find string? (cdddr c)))
 
   ;; Draws the headings of table or tree id over columns from x, h high, cut
@@ -589,6 +686,7 @@
   ;; over its roots' cells.
   (define (ui-table-headings! ui id sx sw x y h columns left sort on-sort
                               title-x resize)
+    (when on-sort (ui-memo! ui (ui-id ui id 'on-sort) on-sort))
     (ui-with-clip ui (sx y sw h)
       (let loop ([cs columns] [cx x])
         (unless (null? cs)
@@ -600,12 +698,8 @@
                  [tip (ui-column-tip (car cs))])
             (cond
               [on-sort
-               (ui-region!* ui hid cx y cw h
-                            (lambda (ev)
-                              (and (eq? (car ev) 'press)
-                                   (eq? (list-ref ev 3) 'left)
-                                   (begin (on-sort key) #t)))
-                            'keep tip #f #f '((L . "Sort")) #f)]
+               (ui-region!* ui hid cx y cw h ui-table-heading-event 'keep tip
+                            #f #f '((L . "Sort")) #f)]
               [tip (ui-region!* ui hid cx y cw h #f #f tip #f #f '() #f)])
             (unless (= tx cx)
               (ui-draw-table-header cx y (- tx cx) h '() "" #f))
@@ -616,6 +710,15 @@
             (loop (cdr cs) (+ cx cw)))))
       (ui-table-handles! ui id x y h columns left sx sw
                          (or resize (theme 'table-resize)))))
+
+  ;; A heading's handler, made once: its key is its id's last, and the
+  ;; table's on-sort is kept in its ui.
+  (define (ui-table-heading-event ev r)
+    (and (eq? (car ev) 'press) (eq? (list-ref ev 3) 'left)
+         (let ([ui (ui-region-ui r)] [id (ui-region-id r)])
+           ((ui-memo ui (ui-id ui (car id) 'on-sort) ui-table-ignore)
+            (caddr id))
+           #t)))
 
   (at-load
    (theme-default! 'table-header-height
@@ -647,11 +750,12 @@
            [color (if (or dir (memq 'hover flags)) 'text 'text-faint)]
            [right? (memq 'right flags)]
            [tx (if right? (- (+ x w) in (text-width s 'ui-small)) (+ x in))]
-           [end (draw-text tx (+ y (/ (- h sh) 2)) s color 'ui-small)])
+           [end (ui-with-centered (ex ey) (tx y 0 h 0 sh)
+                  (draw-text ex ey s color 'ui-small))])
       (fill-box x (- (+ y h) 1) w 1 'window-border)
       (when dir
-        (ui-draw-glyph (if right? (- tx 4 g) (+ end 4)) (+ y (/ (- h g) 2)) g g
-                       '(hover) dir))))
+        (ui-with-centered (gx gy) ((if right? (- tx 4 g) (+ end 4)) y 0 h 0 g)
+          (ui-draw-glyph gx gy g g '(hover) dir)))))
 
   ;; The line between two headings at x, where a drag resizes the column on
   ;; its left: faint where the style shows it at rest (table-dividers), and
@@ -664,7 +768,12 @@
   (define-part (ui-draw-table-row x y w h flags)
     (cond [(memq 'selected flags) (fill-box x y w h 'selection)]
           [(memq 'hover flags) (fill-box x y w h 'bg-2)])
-    (fill-box x (- (+ y h) 1) w 1 (alpha 'window-border 0.6)))
+    (fill-box x (- (+ y h) 1) w 1 'table-row-rule))
+
+  ;; The line under a table's row: a color of its own, so that a row drawn
+  ;; makes none.
+  (at-load
+   (color-default! 'table-row-rule (alpha 'window-border 0.6)))
 
   ;;; ---------------------------------------------------------------- tree
   ;;; A tree of the app's values (nodes), given by its roots and a children

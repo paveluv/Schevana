@@ -43,7 +43,8 @@
   ;; library's own
   (export
    (import
-    (only (schevana kits ui base) ui-region-x ui-region-y ui-region-h
+    (only (schevana kits ui base) ui-region-item ui-region-item-set!
+          ui-region-ui ui-region-x ui-region-y ui-region-h
           ui-region-frame ui-state-mx ui-state-my ui-state-reveal
           ui-state-reveal-set! make-ui ui-memo ui-memo! ui-forget! ui-tip-ms
           ui-region! ui-area ui-region-in? ui-find ui-hover? ui-active?
@@ -61,6 +62,7 @@
           ui-text-y* ui-scroll ui-scroll-wide ui-scrollbar-shows? ui-scrollbar
           ui-scrollbar-across ui-reveal! ui-scrollbar-width ui-scrollbar-inset
           ui-frame-scrollbar ui-scrollbar-areas ui-scrollbar-areas*
+          ui-scrollbar-thumb
           ui-draw-scrollbar ui-draw-scrollbar* ui-draw-panel ui-draw-panel*
           ui-draw-highlight ui-draw-highlight* ui-draw-highlight-over
           ui-draw-highlight-over* ui-draw-separator ui-draw-separator*
@@ -121,13 +123,13 @@
           ui-row-areas* ui-add-row-height ui-add-row-height* ui-draw-add-row
           ui-draw-add-row* ui-rows-radius ui-rows-radius* ui-draw-rows
           ui-draw-rows* ui-draw-row ui-draw-row*)
-    (only (schevana kits ui charts) ui-bar-chart ui-bar-chart-areas*
+    (only (schevana kits ui charts) ui-bar-chart ui-bar-chart-plot*
           ui-bar-chart-bar ui-draw-bar-chart* ui-draw-flame-box* ui-flame
           ui-draw-treemap-box* ui-treemap ui-draw-source-surface*
           ui-draw-source-line* ui-source ui-stream-rows ui-stream-sent
           ui-stream-new ui-stream-restart! ui-stream-resend!
           ui-stream-release! ui-stream-send! ui-stream-lane* ui-stream-room
-          ui-stream-areas* ui-stream-count ui-stream-layout ui-draw-stream*
+          ui-stream-plot* ui-stream-count ui-stream-layout ui-draw-stream*
           ui-stream ui-draw-sparkline ui-draw-sparkline* ui-draw-line-chart
           ui-draw-line-chart* ui-draw-legend ui-draw-legend* ui-legend-size
           ui-legend-size*)

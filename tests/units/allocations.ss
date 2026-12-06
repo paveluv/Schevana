@@ -67,8 +67,12 @@
         last collection, and its limit the collector's trip, or none \
         while a request is held off"
        (let* ([keep #f]
-              [level (lambda () (cdr (assq 'bytes (allocation-young))))]
-              [limit (lambda () (cdr (assq 'limit (allocation-young))))])
+              [level (lambda ()
+                       (let-values ([(bytes limit) (allocation-young)])
+                         bytes))]
+              [limit (lambda ()
+                       (let-values ([(bytes limit) (allocation-young)])
+                         limit))])
          (allocation-record! #f)
          (collect-rendezvous)
          (let ([low (level)] [open (limit)])
@@ -360,6 +364,27 @@
                                               taskbar
                                               (allocation-counted-libraries)))
                                         ))))))))))
+
+;; Returns the least the app's window allocated in one of the last n
+;; ticks, by the profiler's count of its spans.
+(define (allocations-test-tick-least n)
+  (let ([newest (profile-newest-tick)]
+        [subject (cons 'window (window-id allocations-test-win))])
+    (apply min (map (lambda (k)
+                      (profile-tick-subject-bytes (- newest k) subject))
+                    (iota n)))))
+
+(check "drawn again at each tick, the app allocates a few KB a tick on any \
+        tab, however many rows it shows: a view's rows and their texts are \
+        made when what they show changes"
+       (let ([least (map (lambda (tab)
+                           (test-click! allocations-test-win (list 'tab tab))
+                           (allocations-test-run 12)
+                           (cons tab (allocations-test-tick-least 8)))
+                         '(who where collections heap hours probe lines))])
+         (printf "  ~s\n" least)
+         (for-all (lambda (l) (<= (cdr l) (if test-hacker? 32768 8192)))
+                  least)))
 
 (check "the app draws in one-bit styles and in color ones"
        (let ([errors 0] [report report-error!])

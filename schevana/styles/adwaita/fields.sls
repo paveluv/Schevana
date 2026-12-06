@@ -17,7 +17,7 @@
           (only (schevana kits text) text-fit text-widest)
           (only (schevana kits ui) ui-chip-areas ui-control-height ui-draw-glyph
                 ui-glyph-size ui-joined-span ui-small-glyph-size ui-text-box-top
-                ui-scrollbar-width ui-card-radius)
+                ui-scrollbar-thumb ui-scrollbar-width ui-card-radius)
           (schevana styles adwaita text)
           (schevana styles adwaita controls))
 
@@ -144,25 +144,33 @@
   ;; 107-110); under the pointer, 8 wide on a trough of 10 %, the text at
   ;; 40 % (60 % pressed), the outline at 60 % (26-32, 79-81); and at least
   ;; 40 long (2).
-  (define (adwaita-scrollbar-areas x y w h start size)
-    (let* ([l (max 0 (- h 8))] [th (min l (max 40 (* size l)))])
-      (list (list 'thumb x
-                  (+ y 4 (if (< size 1) (* (- l th) (/ start (- 1 size))) 0))
-                  w th))))
+  (define (adwaita-scrollbar-areas x y w h off content view)
+    (let-values ([(ty th) (ui-scrollbar-thumb (+ y 4) (max 0 (- h 8)) 40 off
+                                              content view)])
+      (values x ty w th y h)))
 
-  (define (adwaita-scrollbar x y w h flags start size)
-    (let* ([t (cdr (assq 'thumb (adwaita-scrollbar-areas x y w h start size)))]
-           [ty (cadr t)] [th (cadddr t)]
-           [pressed? (memq 'pressed flags)]
-           [hot? (or pressed? (memq 'hover flags))]
-           [sw (if hot? 8 3)] [sx (- (+ x w) 4 sw)])
-      (when hot? (fill-box sx (+ y 4) sw (- h 8) (alpha 'text 0.1) 4))
+  (define (adwaita-scrollbar x y w h flags off content view)
+    (let*-values ([(tx ty tw th k0 kl)
+                   (adwaita-scrollbar-areas x y w h off content view)]
+                  [(pressed?) (memq 'pressed flags)]
+                  [(hot?) (or pressed? (memq 'hover flags))]
+                  [(sw) (if hot? 8 3)] [(sx) (- (+ x w) 4 sw)])
+      (when hot? (fill-box sx (+ y 4) sw (- h 8) adwaita-trough 4))
       (stroke-box (- sx 1) (- ty 1) (+ sw 2) (+ th 2)
-                  (alpha 'adwaita-scrollbar-outline (if hot? 0.6 0.35)) 1
-                  (+ (/ sw 2) 1))
+                  (if hot? adwaita-outline-hot adwaita-outline) 1
+                  (if hot? 5 2.5))
       (fill-box sx ty sw th
-                (alpha 'text (cond [pressed? 0.6] [hot? 0.4] [else 0.2]))
-                (/ sw 2))))
+                (cond [pressed? adwaita-thumb-pressed] [hot? adwaita-thumb-hot]
+                      [else adwaita-thumb])
+                (if hot? 4 1.5))))
+
+  ;; Its colors, made once, so that a bar drawn allocates nothing.
+  (define adwaita-trough (alpha 'text 0.1))
+  (define adwaita-outline (alpha 'adwaita-scrollbar-outline 0.35))
+  (define adwaita-outline-hot (alpha 'adwaita-scrollbar-outline 0.6))
+  (define adwaita-thumb (alpha 'text 0.2))
+  (define adwaita-thumb-hot (alpha 'text 0.4))
+  (define adwaita-thumb-pressed (alpha 'text 0.6))
 
   ;; A column view (widgets/_column-view.scss): a heading is a caption,
   ;; bold, the text at 40 % (70 % under the pointer), 6 in as the cells are

@@ -301,7 +301,7 @@
            [end (+ (ui-region-x r) (ui-region-w r))]
            [y (+ (ui-region-y r) 20)]
            ;; the moment at x, by the stream's own word
-           [at (lambda (x) ((ui-region-follow r) x y))]
+           [at (lambda (x) ((ui-region-follow r) x y r))]
            [x0 (- end 1)]
            [x1 (let next ([x (- x0 1)])
                  (if (= (at x) (at x0)) x (next (+ x 1))))]

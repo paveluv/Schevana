@@ -55,8 +55,10 @@
           (only (schevana core0) core0-set-cursor!)
           (only (schevana core theme-table) *main-theme* *theme* theme
                 theme-part world-value)
-          (only (schevana core processes) *frame-generation* proc report-error!
-                request-frame! request-redraw! safe-call safely
+          (only (schevana core processes) *frame-generation* core1-thread?
+                current-proc guard-apply guard-call proc report-error!
+                request-frame!
+                request-redraw! safe-call safe-call* safely
                 with-profile-span)
           (only (schevana core gpu) gpu-list-new gpu-list-release!)
           (only (schevana core draw) *canvas-h* *canvas-w* *rec-den* *rec-num*
@@ -131,8 +133,15 @@
   ;;; so with invalidate!. A window that is moved or raised isn't drawn
   ;;; again: the screen shows its list somewhere else.
 
-  ;; the window whose handler is running
-  (define-state current-window (make-thread-parameter #f))
+  ;; the window whose handler is running: set at each handler's call, so on
+  ;; core1 a global, which setting allocates nothing, and on other threads
+  ;; a thread parameter; parameterize takes it as it takes a parameter
+  (define-state *current-window* #f)
+  (define-state current-window
+    (let ([elsewhere (make-thread-parameter #f)])
+      (case-lambda
+        [() (if (core1-thread?) *current-window* (elsewhere))]
+        [(w) (if (core1-thread?) (set! *current-window* w) (elsewhere w))])))
   ;; Told of each window that closes or crashes, to stop what works for it
   ;; (its background jobs; (schevana services vat) sets it); until then it
   ;; does nothing.
@@ -152,13 +161,16 @@
     (let ([size (theme 'shadow)])
       (if (maximized? win) 0 (+ size (quotient (+ size 2) 3)))))
 
+  (define (window-bleed-error c arg who) (report-error! who c) #f)
+
   ;; Returns what win may cover on screen, as (values x y w h): its frame and
   ;; bleed, or the whole screen if the bleed raises (a mistake typed at the
   ;; REPL), so that frames and input go on and the mistake can be fixed.
   (define (window-extent win)
     ;; only the style's bleed is guarded: a guard around one value is
     ;; cheaper than around four
-    (let ([b (guard (c [#t (report-error! 'bleed c) #f]) (window-bleed win))])
+    (let ([b (guard-call 'bleed window-bleed-error #f window-bleed 1 win #f #f
+                         #f #f #f)])
       (if b
           (values (- (window-x win) b) (- (window-y win) b)
                   (+ (window-w win) b b) (+ (window-h win) b b))
@@ -218,8 +230,11 @@
     (syntax-rules ()
       [(_ name depth opt ...) (register-surface! 'name depth opt ...)]))
 
+  ;; A loop, not find with a closure: the profiler asks it at every frame.
   (define (find-surface name)
-    (find (lambda (s) (eq? (surface-name s) name)) *surfaces*))
+    (let loop ([ss *surfaces*])
+      (and (pair? ss)
+           (if (eq? (surface-name (car ss)) name) (car ss) (loop (cdr ss))))))
 
   (define (surfaces) (map surface-name *surfaces*))
 
@@ -498,21 +513,55 @@
 
   ;; Calls one of the window's handlers under the watchdog, in its theme,
   ;; with (current-window) set to win. Input invalidates the window by
-  ;; itself, so a handler that only changes its state is still seen.
-  (define (window-call win kind . args)
+  ;; itself, so a handler that only changes its state is still seen. On
+  ;; core1, outside a process, the window and its theme are set and put
+  ;; back, the handler is called with its arguments as they are, and the
+  ;; watchdog's guard is guard-call's, so that a call makes no closure and
+  ;; no list; in a process, which its engine may switch out, they are bound.
+  (define window-call
+    (case-lambda
+      [(win kind) (window-call* win kind 1 #f #f #f #f)]
+      [(win kind a) (window-call* win kind 2 a #f #f #f)]
+      [(win kind a b) (window-call* win kind 3 a b #f #f)]
+      [(win kind a b c) (window-call* win kind 4 a b c #f)]
+      [(win kind a b c d) (window-call* win kind 5 a b c d)]))
+
+  (define (window-call* win kind n a b c d)
     (let ([h (hashtable-ref (window-handlers win) kind #f)])
       (if (and h (not (window-error win)))
           (begin
             (when (memq kind '(key text mouse-down mouse-up wheel))
               (invalidate! win))
             (with-profile-span (window-id win) kind
-              (safe-call kind
-                         (lambda ()
-                           (parameterize ([current-window win])
-                             (in-window-theme win
-                                              (lambda () (apply h win args)))))
-                         (lambda (c) (window-crash! win kind c) #f))))
+              (if (or (current-proc) (not (core1-thread?)))
+                  (safe-call kind
+                             (lambda ()
+                               (parameterize ([current-window win])
+                                 (in-window-theme
+                                  win
+                                  (lambda () (guard-apply h n win a b c d)))))
+                             (lambda (c) (window-crash! win kind c) #f))
+                  (let ([outer (current-window)] [main *theme*]
+                        [t (window-theme win)])
+                    (current-window win)
+                    (set! *theme* t)
+                    (call-with-values
+                      (lambda ()
+                        (safe-call* kind window-call-error win h n win a b c
+                                    d))
+                      (case-lambda
+                        [(v) (window-called! outer main t) v]
+                        [vs (window-called! outer main t)
+                            (apply values vs)]))))))
           #f)))
+
+  ;; Puts back the window and the theme of the call's caller; a theme that
+  ;; the handler set (set-theme!) stays.
+  (define (window-called! outer main t)
+    (current-window outer)
+    (when (eq? *theme* t) (set! *theme* main)))
+
+  (define (window-call-error c win kind) (window-crash! win kind c) #f)
 
   ;; Marks win as crashed and draws the whole screen again: a handler
   ;; stopped partway may have left shared state (focus, order, titles) half
@@ -1260,8 +1309,7 @@
       (let ([s (car ss)])
         (when (eq? (over-windows? s) over?)
           (with-label ((surface-name s))
-            (record-safely (surface-name s)
-                           (lambda () (surface-call s surface-draw))))))
+            (record-safely (surface-name s) record-surface! s))))
       (record-surfaces! (cdr ss) over?)))
 
   ;; Records the windows from the bottom up: each one's list, shown at its
@@ -1272,14 +1320,16 @@
       (let ([w (car ws)])
         (when (visible? w)
           (with-label ((window-title w))
-            (record-safely
-             'window
-             (lambda ()
-               (with-profile-span (window-id w) #f
-                 (let-values ([(x y ew eh) (window-extent w)])
-                   (let ([l (window-whole-list w)])
-                     (with-clip (x y ew eh)
-                       (show-list l (window-x w) (window-y w)))))))))))))
+            (record-safely 'window record-window! w))))))
+
+  (define (record-surface! s) (surface-call s surface-draw))
+
+  (define (record-window! w)
+    (with-profile-span (window-id w) #f
+      (let-values ([(x y ew eh) (window-extent w)])
+        (let ([l (window-whole-list w)])
+          (with-clip (x y ew eh)
+            (show-list l (window-x w) (window-y w)))))))
 
   ;; Records the whole screen as a list. A crashed draw leaves nothing to
   ;; unwind: the state it left goes when the next draw starts.

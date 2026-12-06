@@ -37,7 +37,7 @@
           (only (schevana core platform) now-ms now-ns
                 platform-pacer-margin-fade)
           (only (schevana core processes) *dirty* *frame-generation* *timers*
-                after in-engine? procs-ready? request-frame! safely)
+                after in-engine? procs-ready? request-frame! safely safely-call)
           (only (schevana core gpu) gpu-frame-free!)
           (only (schevana core fonts) *atlas-full?* *glyph-count* atlas-flush!)
           (only (schevana core draw) *canvas-ph* *canvas-pw* *canvas-ratio*
@@ -686,14 +686,14 @@
   ;; (schevana core windows) sets it; until then it draws nothing.
   (define-hook (record-world!) (void))
 
-  ;; Records thunk's drawing, which may crash. Whatever recorder state it
-  ;; leaves behind goes: the state is kept in variables first and restored
-  ;; after.
-  (define (record-safely name thunk)
+  ;; Records the drawing of (proc arg), which may crash. Whatever recorder
+  ;; state it leaves behind goes: the state is kept in variables first and
+  ;; restored after.
+  (define (record-safely name proc arg)
     (let ([num *rec-num*] [den *rec-den*] [ox *rec-ox*] [oy *rec-oy*]
           [turn *rec-turn*] [clip *rec-clip*] [cx0 *rec-cx0*] [cy0 *rec-cy0*]
           [cx1 *rec-cx1*] [cy1 *rec-cy1*])
-      (safely name thunk)
+      (safely-call name proc 1 arg)
       (rec-state-restore! num den ox oy turn clip cx0 cy0 cx1 cy1)))
 
   ;; Records one step's frame and sends it to the screen. When the screen

@@ -15,7 +15,8 @@
 (library (schevana core processes)
   (export
     core1-thread? core1-thread! in-engine? current-proc *profile-span*
-    with-profile-span make-timeout-condition safe-call safely *dirty*
+    with-profile-span make-timeout-condition safe-call safe-call* safely
+    safely-call guard-call guard-apply *dirty*
     request-frame! *frame-generation* request-redraw! *timers* after run-timers!
     *toasts* notify *last-error* report-error! proc proc? proc-id proc-name
     proc-state proc-ticks proc-started proc-wake *procs* *reloading* spawn procs
@@ -38,11 +39,18 @@
   (define (core1-thread!) (set! *core1-thread-id* (get-thread-id)))
 
   ;; States, not plain definitions: a reload must not swap out parameters
-  ;; that running engines are still parameterizing. They are thread
-  ;; parameters, so another thread's binding is never core1's. in-engine?
-  ;; is true while untrusted code runs under a watchdog: a process, in its
-  ;; engine, or a handler that safe-call times.
-  (define-state in-engine? (make-thread-parameter #f))
+  ;; that running engines are still parameterizing. Another thread's binding
+  ;; is never core1's. in-engine? is true while untrusted code runs under a
+  ;; watchdog: a process, in its engine, or a handler that safe-call times.
+  ;; It is set at each handler's call, so on core1 it is a global, which
+  ;; setting allocates nothing, and on other threads a thread parameter;
+  ;; parameterize takes it as it takes a parameter.
+  (define-state *in-engine* #f)
+  (define-state in-engine?
+    (let ([elsewhere (make-thread-parameter #f)])
+      (case-lambda
+        [() (if (core1-thread?) *in-engine* (elsewhere))]
+        [(v) (if (core1-thread?) (set! *in-engine* v) (elsewhere v))])))
   (define-state current-proc (make-thread-parameter #f))
 
   ;; fuel per handler call: roughly 0.1s of pure Scheme
@@ -106,26 +114,145 @@
   ;; set and put back, not bound. A call within one under a watchdog is
   ;; timed by that one, and lets its timeout through.
   (define (safe-call who thunk on-error)
-    (if (in-engine?)
-        (guard (c [(not (eq? c safe-call-timeout)) (on-error c)]) (thunk))
-        (begin
-          (in-engine? #t)
-          (timer-interrupt-handler safe-call-timeout!)
-          (set-timer handler-fuel)
-          (guard (c [#t (set-timer 0)
-                        (in-engine? #f)
-                        (on-error (if (eq? c safe-call-timeout)
-                                      (make-timeout-condition who)
-                                      c))])
-            (call-with-values thunk
-              (case-lambda
-                [(v) (set-timer 0) (in-engine? #f) v]
-                [vs (set-timer 0) (in-engine? #f) (apply values vs)]))))))
+    (safe-call* who safe-call-error on-error thunk 0 #f #f #f #f #f))
+
+  (define (safe-call-error c on-error who) (on-error c))
+
+  ;; safe-call of (proc a ...), n arguments of the five, an error going to
+  ;; (on-error condition arg who) (guard-call): what a handler's call is,
+  ;; with nothing to make for it.
+  (define (safe-call* who on-error arg proc n a0 a1 a2 a3 a4)
+    (cond
+      ;; a process, which its engine may switch out, or another thread
+      [(or (current-proc) (not (core1-thread?)))
+       (guard (c [(not (eq? c safe-call-timeout)) (on-error c arg who)])
+         (guard-apply proc n a0 a1 a2 a3 a4))]
+      [(in-engine?)
+       (guard-call who on-error arg proc n a0 a1 a2 a3 a4 #t)]
+      [else
+       (in-engine? #t)
+       ;; a thread parameter, which setting allocates: set only when an
+       ;; engine has set its own
+       (unless (eq? (timer-interrupt-handler) safe-call-timeout!)
+         (timer-interrupt-handler safe-call-timeout!))
+       (set-timer handler-fuel)
+       (call-with-values
+         (lambda () (guard-call who on-error arg proc n a0 a1 a2 a3 a4 #f))
+         (case-lambda
+           [(v) (set-timer 0) (in-engine? #f) v]
+           [vs (set-timer 0) (in-engine? #f) (apply values vs)]))]))
 
   ;; For trusted system code: errors are reported, but there is no fuel limit.
-  (define (safely who thunk)
+  (define (safely who thunk) (safely-call who thunk 0 #f))
+
+  ;; safely of (proc), or of (proc arg) when n is 1: a call with nothing to
+  ;; make for it.
+  (define (safely-call who proc n arg)
     (with-profile-span who #f
-      (guard (c [#t (report-error! who c)]) (thunk))))
+      (if (or (current-proc) (not (core1-thread?)))
+          (guard (c [#t (report-error! who c)])
+            (guard-apply proc n arg #f #f #f #f))
+          (guard-call who safely-error #f proc n arg #f #f #f #f #f))))
+
+  (define (safely-error c arg who) (report-error! who c))
+
+  ;;; ------------------------------------------------------------------
+  ;;; guards
+  ;;; guard-call's guard allocates only its escape (a one-shot
+  ;;; continuation) and its handler's place on the handler stack. A call's
+  ;;; procedure and arguments, its escape and what to do with an error are
+  ;;; kept in a row of a vector made once, a row for each depth of nested
+  ;;; guards (64 at most), and each depth has a handler and a thunk of its
+  ;;; own, made once too. Only core1 outside an engine guards so, since an
+  ;;; engine switched out would leave its rows to be written over.
+
+  (define guard-most 64)
+  ;; a row: escape, who, on-error, arg, proc, n, a0 .. a4, through?
+  (define guard-width 12)
+  (define-made guard-rows (make-vector (* guard-most guard-width) #f))
+  (define-state *guard-depth* 0)
+
+  (define (guard-ref d i) (vector-ref guard-rows (fx+ (fx* d guard-width) i)))
+  (define (guard-set! d i v)
+    (vector-set! guard-rows (fx+ (fx* d guard-width) i) v))
+
+  (define (guard-each make)
+    (let ([v (make-vector guard-most)])
+      (do ([d 0 (fx+ d 1)]) ((fx= d guard-most) v)
+        (vector-set! v d (make d)))))
+  (define-made guard-handlers
+    (guard-each (lambda (d) (lambda (c) (guard-raised d c)))))
+  (define-made guard-thunks
+    (guard-each (lambda (d)
+                  (lambda ()
+                    (guard-apply (guard-ref d 4) (guard-ref d 5) (guard-ref d 6)
+                                 (guard-ref d 7) (guard-ref d 8) (guard-ref d 9)
+                                 (guard-ref d 10))))))
+
+  (define (guard-apply proc n a0 a1 a2 a3 a4)
+    (case n
+      [(0) (proc)]
+      [(1) (proc a0)]
+      [(2) (proc a0 a1)]
+      [(3) (proc a0 a1 a2)]
+      [(4) (proc a0 a1 a2 a3)]
+      [else (proc a0 a1 a2 a3 a4)]))
+
+  ;; Calls (proc a ...), n of the five arguments, and returns what it
+  ;; returns; if it raises, returns (on-error condition arg who). A timeout
+  ;; of the watchdog goes through to the guard that armed it when
+  ;; through? is true; at the one that did, on-error is given a timeout
+  ;; condition of who's.
+  (define (guard-call who on-error arg proc n a0 a1 a2 a3 a4 through?)
+    (let ([d *guard-depth*])
+      (if (fx= d guard-most)
+          (errorf who "guards nest more than ~a deep" guard-most)
+          (call/1cc
+           (lambda (k)
+             (guard-set! d 0 k)
+             (guard-set! d 1 who)
+             (guard-set! d 2 on-error)
+             (guard-set! d 3 arg)
+             (guard-set! d 4 proc)
+             (guard-set! d 5 n)
+             (guard-set! d 6 a0)
+             (guard-set! d 7 a1)
+             (guard-set! d 8 a2)
+             (guard-set! d 9 a3)
+             (guard-set! d 10 a4)
+             (guard-set! d 11 through?)
+             (set! *guard-depth* (fx+ d 1))
+             (call-with-values
+               (lambda ()
+                 (with-exception-handler (vector-ref guard-handlers d)
+                   (vector-ref guard-thunks d)))
+               (case-lambda
+                 [(v) (guard-close! d) v]
+                 [vs (guard-close! d) (apply values vs)])))))))
+
+  ;; Ends the guard at depth d, and lets go of what its row held.
+  (define (guard-close! d)
+    (set! *guard-depth* d)
+    (do ([i 0 (fx+ i 1)]) ((fx= i guard-width))
+      (guard-set! d i #f)))
+
+  (define (guard-condition c who through?)
+    (if (and (eq? c safe-call-timeout) (not through?))
+        (make-timeout-condition who)
+        c))
+
+  ;; What the guard at depth d does with what its call raised: a timeout
+  ;; it lets through goes on out; else on-error's value is the guard's. A
+  ;; raise in on-error is reported.
+  (define (guard-raised d c)
+    (let ([through? (guard-ref d 11)])
+      (if (and through? (eq? c safe-call-timeout))
+          (raise-continuable c)
+          (let ([k (guard-ref d 0)] [who (guard-ref d 1)]
+                [on-error (guard-ref d 2)] [arg (guard-ref d 3)])
+            (guard-close! d)
+            (k (guard (e [#t (report-error! who e) #f])
+                 (on-error (guard-condition c who through?) arg who)))))))
 
   ;;; ------------------------------------------------------------------
   ;;; asked of the loop

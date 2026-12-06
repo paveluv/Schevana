@@ -49,15 +49,24 @@
   ;; linked neighbor touches it), and 'segment (a piece of a segmented
   ;; choice).
   (define (ui-button ui id x y w h label on-press . opts)
-    (ui-pressable! ui id x y w h on-press '(#\space return) opts
-                   (list (cons 'L (or label (plist-ref opts 'tip #f) "Press"))))
+    (ui-pressable!* ui id x y w h on-press '(#\space return) opts
+                    (ui-press-doc (or label (plist-ref opts 'tip #f) "Press")))
     (ui-draw-button x y w h
-                    (apply ui-flags ui id
-                           (ui-opt-flags opts '(selected primary danger quiet
-                                                disabled pill circular
-                                                join-left join-right
-                                                segment)))
+                    (ui-flags* ui id
+                               (ui-opt-flags opts '(selected primary danger
+                                                    quiet disabled pill
+                                                    circular join-left
+                                                    join-right segment)))
                     label (plist-ref opts 'glyph #f)))
+
+  ;; Returns what the left button does on a button of label, made once for
+  ;; each label.
+  (define (ui-press-doc label)
+    (or (eq-hashtable-ref ui-press-docs label #f)
+        (let ([doc (list (cons 'L label))])
+          (eq-hashtable-set! ui-press-docs label doc)
+          doc)))
+  (define ui-press-docs (make-weak-eq-hashtable))
 
   ;; A box x..x+w with corners of radius r, except on its joined sides
   ;; (flags join-left, join-right), is drawn as a rounded box that much
@@ -147,7 +156,6 @@
            [gw (if glyph (* 3/2 g) 0)]   ; the glyph and its gap
            [label (and label (text-fit label (- w 12 gw) 'ui))]
            [cw (if label (+ gw (text-width label 'ui)) g)]
-           [x0 (+ x (/ (- w cw) 2))]
            [r (ui-button-radius h flags 6)])
       (if (or (on? 'join-left) (on? 'join-right))
           (let-values ([(bx bw) (ui-joined-span x w r flags)])
@@ -156,9 +164,12 @@
                                   (and stroke (ink stroke)) r)))
           (ui-draw-button-box x y w h (and fill (ink fill))
                               (and stroke (ink stroke)) r))
-      (when glyph (ui-draw-glyph x0 (+ y (/ (- h g) 2)) g g flags glyph))
+      (when glyph
+        (ui-with-centered (gx gy) (x y w h cw g)
+          (ui-draw-glyph gx gy g g flags glyph)))
       (when label
-        (draw-text (+ x0 gw) (+ y (/ (- h lh) 2)) label (ink color) 'ui))
+        (ui-with-centered (lx ly) (x y w h cw lh)
+          (draw-text (+ lx gw) ly label (ink color) 'ui)))
       (when (on? 'focused) (ui-draw-focus x y w h flags r))))
 
   ;; A glyph alone makes a square button.
@@ -338,19 +349,30 @@
   (define (ui-checkbox ui id x y w h label checked? on-change . opts)
     ;; A cut label gets a tooltip; a box alone (no label) has none.
     (let-values ([(kw kh) (if label (ui-checkbox-size label) (values 0 0))])
-      (ui-pressable! ui id x y w h (lambda () (on-change (not checked?)))
-                     '(#\space)
-                     (cons* 'tip (or (plist-ref opts 'tip #f)
-                                     (and (> kw w) label))
-                            opts)
-                     '((L . "Toggle"))))
+      ;; the region's item is on-change, and its handler, made once, says
+      ;; which way it goes
+      (let ([disabled? (plist-ref opts 'disabled #f)]
+            ;; a label cut short is its own tooltip
+            [tip (or (plist-ref opts 'tip #f) (and (> kw w) label))])
+        (ui-region-item-set!
+         (ui-region!* ui id x y w h
+                      (and (not disabled?)
+                           (if checked? ui-uncheck-event ui-check-event))
+                      (if disabled? 'keep (plist-ref opts 'focus 'tab))
+                      tip #f #f (plist-ref opts 'doc '((L . "Toggle"))) #f)
+         on-change)))
     (ui-draw-checkbox x y w h
-                      (apply ui-flags ui id
-                             (append (if checked? '(checked) '())
-                                     (if (plist-ref opts 'disabled #f)
-                                         '(disabled)
-                                         '())))
+                      (ui-flags* ui id
+                                 (if (plist-ref opts 'disabled #f)
+                                     (if checked? '(checked disabled)
+                                         '(disabled))
+                                     (if checked? '(checked) '())))
                       label))
+
+  (define (ui-check-event ev r)
+    (and (ui-pressed? ev '(#\space)) (begin ((ui-region-item r) #t) #t)))
+  (define (ui-uncheck-event ev r)
+    (and (ui-pressed? ev '(#\space)) (begin ((ui-region-item r) #f) #t)))
 
   (define (ui-toggle ui id x y w h label on? on-change . opts)
     (ui-pressable! ui id x y w h (lambda () (on-change (not on?)))
@@ -363,7 +385,7 @@
   ;; flags: checked, hover, focused, disabled (faded, and the pointer does
   ;; nothing).
   (define-part (ui-draw-checkbox x y w h flags label)
-    (let* ([b (ui-checkbox-box)] [by (+ y (floor (/ (- h b) 2)))]
+    (let* ([b (ui-checkbox-box)] [by (+ y (div (- h b) 2))]
            [lh (font-line-height 'ui)] [checked? (memq 'checked flags)]
            [off? (memq 'disabled flags)]
            [flags (if off? (remq 'hover flags) flags)])
@@ -379,11 +401,11 @@
                                    [else 'text-faint])
                              1 4)))
       (when label
-        (draw-text (+ x b 8) (+ y (/ (- h lh) 2))
-                   (text-fit label (- w b 8) 'ui)
-                   (cond [off? 'text-disabled] [checked? 'text-dim]
-                         [else 'text])
-                   'ui))
+        (ui-with-centered (lx ly) ((+ x b 8) y 0 h 0 lh)
+          (draw-text lx ly (text-fit label (- w b 8) 'ui)
+                     (cond [off? 'text-disabled] [checked? 'text-dim]
+                           [else 'text])
+                     'ui)))
       (when (memq 'focused flags) (ui-draw-focus x by b b flags 4))))
 
   (define-part (ui-checkbox-size label)
@@ -564,18 +586,43 @@
     (let loop ([cs choices] [tx x])
       (if (null? cs)
           tx
-          (let ([label (caar cs)] [value (cdar cs)] [tid (list id (cdar cs))])
-            (let-values ([(tw th) (ui-tabs-size (list label))])
-              (ui-pressable! ui tid tx y tw h (lambda () (on-select value))
-                             '(#\space return) '() (list (cons 'L label)))
+          (let* ([label (caar cs)] [value (cdar cs)] [tid (ui-id ui id value)]
+                 ;; a tab's label alone, and what its press does, kept
+                 [kept (let ([k (ui-memo ui (ui-id ui id 'kept value) #f)])
+                         (if (and k (eq? (caar k) label))
+                             k
+                             (let ([k (cons (list label)
+                                            (list (cons 'L label)))])
+                               (ui-memo! ui (ui-id ui id 'kept value) k)
+                               k)))])
+            (let-values ([(tw th) (ui-tabs-size (car kept))])
+              ;; the tab's handler, made once, calls on-select with the
+              ;; value in its id
+              (ui-region-item-set!
+               (ui-region!* ui tid tx y tw h ui-tab-event 'tab #f #f #f
+                            (cdr kept) #f)
+               on-select)
               (ui-draw-tab tx y tw h
-                           (apply ui-flags ui tid
-                                  (append
-                                   (if (equal? value current) '(selected) '())
-                                   (if (eq? cs choices) '(first) '())
-                                   (if (null? (cdr cs)) '(last) '())))
+                           (ui-flags* ui tid
+                                      (vector-ref ui-tab-flag-lists
+                                                  (+ (if (equal? value current)
+                                                         4
+                                                         0)
+                                                     (if (eq? cs choices) 2 0)
+                                                     (if (null? (cdr cs))
+                                                         1
+                                                         0))))
                            label)
               (loop (cdr cs) (+ tx tw)))))))
+
+  (define (ui-tab-event ev r)
+    (and (ui-pressed? ev '(#\space return))
+         (begin ((ui-region-item r) (cadr (ui-region-id r))) #t)))
+
+  ;; A tab's flags, by whether it is selected, first and last (4, 2, 1).
+  (define ui-tab-flag-lists
+    '#(() (last) (first) (first last) (selected) (selected last)
+       (selected first) (selected first last)))
 
   (define-part (ui-draw-tab x y w h flags label)
     (let ([selected? (memq 'selected flags)] [lh (font-line-height 'ui-bold)])
@@ -585,7 +632,8 @@
                                 [else 'text-dim])
                           'ui-bold)
       (when selected?
-        (fill-box (+ x 10) (+ y (/ (+ h lh) 2) 3) (- w 20) 2 'accent 1))
+        (ui-with-centered (ux uy) ((+ x 10) y 0 (+ h lh) 0 0)
+          (fill-box ux (+ uy 3) (- w 20) 2 'accent 1)))
       (when (memq 'focused flags) (ui-draw-focus x y w h flags 6))))
 
   ;; Each tab is as wide as its label in 'ui-bold, plus 24.

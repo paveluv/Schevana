@@ -32,7 +32,8 @@
     record-list! show-list fill-box stroke-box fill-circle stroke-circle
     draw-line draw-polyline fill-polygon invert-box add-box draw-shadow
     draw-text draw-image define-paint fill-shader with-clip with-translation
-    with-scale with-turn with-transpose with-label draw-scale gfx-fragments
+    with-halves with-scale with-turn with-transpose with-label draw-scale
+    gfx-fragments
     rec-present!
     rec-preview! rec-past! drawing->bytes-then drawing->bytes)
   (import (chezscheme)
@@ -44,7 +45,7 @@
           (only (schevana core0) *core0-mode* core0-forked? core0-step!
                 gpu-frame-number gpu-image-h gpu-image-levels gpu-image-w
                 gpu-list-labels-set! gpu-list-recorded-set! gpu-list-took-set!
-                gpu-publish!)
+                gpu-publish! make-gpu-call)
           (only (schevana recorder) gpu-list-runs rec-bytes-begin!
                 rec-bytes-copies rec-count rec-drawing->bytes rec-earlier-add!
                 rec-extra! rec-extra-at rec-extra-ref rec-extra-u32! rec-freeze!
@@ -54,8 +55,8 @@
           (only (schevana core platform) now-ns)
           (only (schevana core processes) *profile-span* current-proc
                 report-error! request-frame!)
-          (only (schevana core gpu) gpu-ask! gpu-make-call gpu-publish
-                gpu-take-asks!)
+          (only (schevana core gpu) gpu-ask! gpu-buffer-words gpu-publish
+                gpu-take-asks! gpu-word-set!)
           (only (schevana core fonts) *atlas-pieces* *glyph-count* *glyph-table*
                 *glyph-table-dirty?* *stipple-tiles* atlas-place! font
                 font-advance font-ascent font-crisp? font-glyph font-glyph-pages
@@ -109,7 +110,9 @@
   ;;; ---------------------------------------------------------------- colors
 
   (define (rgb r g b) (fxior (fxsll r 16) (fxsll g 8) b))
-  (define (alpha c a) (cons c a))
+  ;; c with its alpha scaled by a, kept as a flonum: color-word scales by a
+  ;; flonum with no allocation, and by a fraction (11/35) only with some.
+  (define (alpha c a) (cons c (inexact a)))
 
   ;; A pattern used as a color: rows of equal length, of #\# (ink) and
   ;; anything else (paper; a paper of #f is clear), each character a logical
@@ -906,9 +909,13 @@
   ;;; blending. Its buffers and numbers can change with nothing else recorded
   ;;; again.
 
+  ;; params are as the paint was given them, colors too. What fill-shader
+  ;; writes a call's words and buffers into is made at its first call, and
+  ;; the call it made last is kept with its words and buffers.
   (define-record-type gfx-paint
-    (nongenerative schevana-gfx-paint-1)
-    (fields shader params))   ; params as the paint was given them, colors too
+    (nongenerative schevana-gfx-paint-2)
+    (fields shader params (mutable words) (mutable buffers) (mutable call)
+            (mutable call-words) (mutable call-buffers)))
 
   ;; A paint's source, as the compiler is given it, runs the core's clip and
   ;; then the body; these are the helpers it uses.
@@ -991,7 +998,7 @@
      (shader-make name 'fragment '(px py id)
                   (append gfx-paint-hidden (gfx-paint-plain params))
                   (gfx-paint-source x y forms))
-     params))
+     params #f #f #f #f #f))
 
   (define-syntax define-paint
     (syntax-rules ()
@@ -1000,14 +1007,67 @@
 
   ;; Fills a box with a paint, its arguments in its parameters' order: a
   ;; color as anywhere else (a theme key, say), whole numbers, floats,
-  ;; buffers.
-  (define (fill-shader x y w h paint . args)
-    (let ([params (gfx-paint-params paint)])
-      (rec-run! 0 (gpu-make-call
-                   (gfx-paint-shader paint) '(0 0) (gfx-paint-plain params)
-                   (map (lambda (p a)
-                          (if (eq? (cadr p) 'color) (color-word a) a))
-                        params args)))
+  ;; buffers. A form: each argument is written into words the paint keeps,
+  ;; and the call made of them is made again only when they or its buffers
+  ;; differ from the last call's, so that a paint drawn again as it was
+  ;; allocates nothing.
+  (define-syntax fill-shader
+    (syntax-rules ()
+      [(_ x y w h paint arg ...)
+       (let ([p paint])
+         (gfx-paint-ready! p)
+         (gfx-call-args! p 0 arg ...)
+         (gfx-call-fill! x y w h p))]))
+
+  (define-syntax gfx-call-args!
+    (syntax-rules ()
+      [(_ p i) #f]
+      [(_ p i arg more ...)
+       (begin (gfx-call-arg! p i arg) (gfx-call-args! p (fx+ i 1) more ...))]))
+
+  ;; Makes paint p's words and buffers, at its first call.
+  (define (gfx-paint-ready! p)
+    (unless (gfx-paint-words p)
+      (let ([ps (gfx-paint-params p)])
+        (gfx-paint-words-set! p (make-bytevector (* 4 (+ 4 (length ps))) 0))
+        (gfx-paint-buffers-set! p (make-vector (length (filter gfx-buffer?
+                                                               ps)))))))
+
+  (define (gfx-buffer? q) (memq (cadr q) '(fx-buffer fl-buffer)))
+
+  ;; Writes argument i of paint p's call, v, into p's words: a number at
+  ;; its word, after the hidden two; a buffer into p's buffers, and its
+  ;; length at its word, after the numbers and the hidden buffers' two.
+  (define (gfx-call-arg! p i v)
+    (let ([ps (gfx-paint-params p)])
+      (let walk ([qs ps] [k 0] [w 2] [b 0])
+        (let ([ws (gfx-paint-words p)] [bs (gfx-paint-buffers p)])
+          (cond
+            [(gfx-buffer? (car qs))
+             (if (fx= k i)
+                 (begin
+                   (vector-set! bs b v)
+                   (gpu-word-set! ws (* 4 (- (+ 4 (length ps) b)
+                                             (vector-length bs)))
+                                  (gpu-buffer-words v)))
+                 (walk (cdr qs) (+ k 1) w (+ b 1)))]
+            [(fx= k i)
+             (gpu-word-set! ws (* 4 w)
+                            (if (eq? (cadar qs) 'color) (color-word v) v))]
+            [else (walk (cdr qs) (+ k 1) (+ w 1) b)])))))
+
+  ;; Fills the box with p's call: the last one again, while its words and
+  ;; buffers are the same.
+  (define (gfx-call-fill! x y w h p)
+    (let ([ws (gfx-paint-words p)] [bs (gfx-paint-buffers p)])
+      (unless (and (gfx-paint-call p) (bytevector=? ws (gfx-paint-call-words p))
+                   (equal? bs (gfx-paint-call-buffers p)))
+        (gfx-paint-call-words-set! p (bytevector-copy ws))
+        (gfx-paint-call-buffers-set! p (vector-copy bs))
+        (gfx-paint-call-set! p (make-gpu-call (gfx-paint-shader p)
+                                              (gfx-paint-call-words p)
+                                              (vector->list bs))))
+      (rec-run! 0 (gfx-paint-call p))
       (let ([x0 (rec-snap (rec-device x *rec-ox*))]
             [y0 (rec-snap (rec-device y *rec-oy*))]
             [x1 (rec-snap (rec-device (+ x w) *rec-ox*))]
@@ -1091,6 +1151,26 @@
       (set! *rec-ox* x)
       (set! *rec-oy* y)))
 
+  ;; What body draws is moved by hx and hy half logical pixels, whole
+  ;; numbers, as with-translation would move it by hx/2 and hy/2, but in
+  ;; device units, with no fraction to allocate: what is centered in an odd
+  ;; gap sits on the half pixel exactly, at any scale.
+  (define-syntax with-halves
+    (syntax-rules ()
+      [(_ (hx hy) body ...)
+       (let ([ox *rec-ox*] [oy *rec-oy*])
+         (rec-halves! hx hy)
+         (let ([value (let () body ...)])
+           (set! *rec-ox* ox)
+           (set! *rec-oy* oy)
+           value))]))
+
+  (define (rec-halves! hx hy)
+    (if *rec-turn*
+        (rec-translate! (/ hx 2) (/ hy 2))
+        (begin (set! *rec-ox* (fx+ *rec-ox* (fxsra (rec-length hx) 1)))
+               (set! *rec-oy* (fx+ *rec-oy* (fxsra (rec-length hy) 1))))))
+
   (define-syntax with-scale
     (syntax-rules ()
       [(_ (s) body ...)
@@ -1160,7 +1240,16 @@
 
   ;; Returns device pixels per logical pixel where drawing happens now: the
   ;; picker's miniature, say, is drawn scaled down.
-  (define (draw-scale) (/ (inexact *rec-num*) *rec-den*))
+  ;; The scale is made again only when it changes, so that asking for it
+  ;; allocates nothing: (num den . scale).
+  (define-state *rec-scale-of* #f)
+  (define (draw-scale)
+    (let ([k *rec-scale-of*])
+      (if (and k (eqv? (car k) *rec-num*) (eqv? (cadr k) *rec-den*))
+          (cddr k)
+          (let ([s (/ (inexact *rec-num*) *rec-den*)])
+            (set! *rec-scale-of* (cons* *rec-num* *rec-den* s))
+            s))))
 
   ;;; ---------------------------------------------------------------- shaders
   ;;; One shader draws everything, in order, in one instanced call, except

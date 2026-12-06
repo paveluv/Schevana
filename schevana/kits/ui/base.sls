@@ -14,11 +14,12 @@
     ui-state-scans-set! ui-state-memo make-ui ui-memo ui-memo! ui-forget!
     ui-tip-ms ui-region! ui-region!* ui-region-item ui-region-item-set!
     ui-id ui-number-text
-    ui-flags* ui-whole ui-area
+    ui-flags* ui-whole ui-with-centered ui-area
     ui-region-in? ui-region-at ui-find
     ui-hover? ui-active? ui-opt-flags ui-flags ui-focus! ui-focused ui-edit
     ui-caret ui-due! ui-frame ui-caret-on? ui-stale! ui-pointer ui-mouse-down
     ui-mouse-move ui-mouse-up ui-wheel ui-handlers ui-modal-on ui-pressable!
+    ui-pressable!* ui-pressed? ui-region-ui
     ui-begin! ui-later! ui-disabled ui-end! ui-menu-open! ui-menu-open-tag
     ui-open-menu! ui-open-text-menu! ui-open-modal ui-control-height
     ui-glyph-size ui-small-glyph-size ui-gap ui-pad ui-popup-place ui-flow
@@ -27,9 +28,11 @@
     ui-label-font ui-label-text ui-draw-label ui-draw-label* ui-label-size
     ui-label-size* ui-label-lines ui-wrap-lines ui-draw-surface
     ui-draw-surface* ui-surface-well-ring ui-text-y ui-text-y* ui-scroll
+    ui-scroll*
     ui-scroll-wide ui-scrollbar-shows? ui-scrollbar ui-scrollbar-across
     ui-reveal! ui-scrollbar-width ui-scrollbar-inset ui-frame-scrollbar
-    ui-scroll-step ui-scrollbar-areas ui-scrollbar-areas* ui-draw-scrollbar
+    ui-scroll-step ui-scrollbar-areas ui-scrollbar-areas* ui-scrollbar-thumb
+    ui-draw-scrollbar
     ui-draw-scrollbar* ui-draw-panel ui-draw-panel* ui-draw-highlight
     ui-draw-highlight* ui-draw-highlight-over ui-draw-highlight-over*
     ui-draw-separator ui-draw-separator* ui-card-radius ui-card-radius*
@@ -37,14 +40,15 @@
     ui-panel-pad* ui-tooltip-lines ui-tooltip-size ui-tooltip-size*
     ui-draw-tooltip ui-draw-tooltip* ui-draw-scrim ui-draw-scrim*)
   (import (chezscheme)
-          (only (schevana base) at-load clamp define-hook filter-map
-                library-layer list-index plist-ref)
+          (only (schevana base) at-load clamp define-hook library-layer
+                list-index plist-ref)
           (only (schevana core) *input-step?* *mouse-button* *mouse-mods*
                 after alpha app clipboard-get clipboard-set! close-window!
                 color-default! content-rect core0-set-cursor! current-window
                 define-part draw-line draw-polyline draw-shadow draw-text
                 fill-box fill-circle fill-polygon focus-window! focused-window
                 font font-family font-line-height font-size font-weight
+                get-font
                 frame-insets frame-regions gpu-list-new invalidate! maximized?
                 new-window-position now-ms open-window pi plist-remove
                 point-in? proc record-list! resize-window! stipple stroke-box
@@ -52,7 +56,7 @@
                 theme-rule window-app window-content-size window-frame-soon!
                 window-handlers window-hover window-modal-child window-props
                 window-ref window-set! window-x window-y window? windows
-                with-clip with-place with-transpose)
+                with-clip with-halves with-place with-transpose)
           (only (schevana kits app) app-launch!)
           (only (schevana kits edit) edit-row-last edit-row edit-layout-count
                 edit-layout-extend! edit-layout-of edit-wrap edit-layout-scan!
@@ -70,13 +74,15 @@
   ;; (ui-region!), so that a draw makes none: one read after its draw is
   ;; another region then. The one the left button holds is a copy.
   (define-record-type ui-region
-    (nongenerative schevana-ui-region-5)
-    (fields (mutable id)
+    (nongenerative schevana-ui-region-6)
+    (fields ui              ; the ui whose pool it is in
+            (mutable id)
             ;; the area that can be hit, cut to the clip (may be 0 × 0)
             (mutable x) (mutable y) (mutable w) (mutable h)
             ;; the area before the cut, for scrolling into view
             (mutable fx) (mutable fy) (mutable fw) (mutable fh)
-            ;; #f, or (lambda (event) ...): true when it handled the event
+            ;; #f, or (lambda (event) ...): true when it handled the event;
+            ;; (lambda (event region) ...) is given its region too (ui-on)
             (mutable on)
             ;; click, tab, keep or #f: see ui-mouse-down
             (mutable focus)
@@ -93,7 +99,8 @@
             ;; (x y) ...), for where the pointer is
             (mutable doc)
             ;; #f, or (lambda (x y) ...): what it shows for the pointer there;
-            ;; a move that changes that redraws
+            ;; a move that changes that redraws; (lambda (x y region) ...)
+            ;; is given its region too
             (mutable follow)))
 
   ;; Returns a region's tooltip text, or #f.
@@ -107,8 +114,9 @@
 
   ;; Returns a copy of region r, which no draw fills again.
   (define (ui-region-copy r)
-    (make-ui-region (ui-region-id r) (ui-region-x r) (ui-region-y r)
-                    (ui-region-w r) (ui-region-h r) (ui-region-fx r)
+    (make-ui-region (ui-region-ui r) (ui-region-id r) (ui-region-x r)
+                    (ui-region-y r) (ui-region-w r) (ui-region-h r)
+                    (ui-region-fx r)
                     (ui-region-fy r) (ui-region-fw r) (ui-region-fh r)
                     (ui-region-on r) (ui-region-focus r) (ui-region-tip r)
                     (ui-region-item r) (ui-region-cursor r)
@@ -182,6 +190,21 @@
     (cond [(fixnum? v) v]
           [(flonum? v) (flonum->fixnum (flround v))]
           [else (exact (round v))]))
+
+  ;; (ui-with-centered (cx cy) (x y w h iw ih) body ...) draws body with cx
+  ;; and cy the top left of something iw × ih centered in the box x y w h:
+  ;; their whole part, with the half pixel that an odd gap leaves made a
+  ;; move (with-halves), so that centering in whole pixels allocates
+  ;; nothing. A gap that isn't a fixnum is halved as a number.
+  (define-syntax ui-with-centered
+    (syntax-rules ()
+      [(_ (cx cy) (x y w h iw ih) body ...)
+       (let* ([gx (- w iw)] [gy (- h ih)]
+              [whole? (and (fixnum? gx) (fixnum? gy))]
+              [cx (+ x (if whole? (fxsra gx 1) (/ gx 2)))]
+              [cy (+ y (if whole? (fxsra gy 1) (/ gy 2)))])
+         (with-halves ((if whole? (fxand gx 1) 0) (if whole? (fxand gy 1) 0))
+           body ...))]))
 
   ;; Returns the id (base part), or (base part i), of a widget's piece: the
   ;; one list made the first time for this ui, so that a draw makes none.
@@ -312,8 +335,8 @@
           (ui-state-pool-set! ui more)))
       (ui-state-count-set! ui (fx+ n 1))
       (or (vector-ref (ui-state-pool ui) n)
-          (let ([r (make-ui-region #f 0 0 0 0 0 0 0 0 #f #f #f #f #f #f '()
-                                   #f)])
+          (let ([r (make-ui-region ui #f 0 0 0 0 0 0 0 0 #f #f #f #f #f #f
+                                   '() #f)])
             (vector-set! (ui-state-pool ui) n r)
             r))))
 
@@ -385,7 +408,10 @@
   ;; Returns the symbols among keys whose option value in opts is true, so
   ;; that intents such as 'primary #t become flags.
   (define (ui-opt-flags opts keys)
-    (filter (lambda (k) (plist-ref opts k #f)) keys))
+    (let each ([ks keys])
+      (cond [(null? ks) '()]
+            [(plist-ref opts (car ks) #f) (cons (car ks) (each (cdr ks)))]
+            [else (each (cdr ks))])))
 
   ;; Returns the state flags the kit computes for id, followed by own.
   ;; hover: the pointer is on it and no other region is held; pressed: the
@@ -623,17 +649,25 @@
         (ui-state-hover-id-set! ui (and r (ui-region-id r)))
         (ui-rest! ui +inf.0 x y)
         (when (and r (ui-region-on r))
-          ((ui-region-on r) (list 'press x y button clicks)))
+          (ui-on r (list 'press x y button clicks)))
         (ui-stale! ui)
         (invalidate! (current-window))
         (and r #t))))
+
+  ;; Gives event ev to region r's handler, and r too when the handler
+  ;; takes two arguments and not one: a widget's handler made once reads
+  ;; what it needs from its region (its ui, id and item), so that a draw
+  ;; makes no closure for it.
+  (define (ui-on r ev)
+    (let ([on (ui-region-on r)])
+      (if (fxlogbit? 1 (procedure-arity-mask on)) (on ev) (on ev r))))
 
   (define (ui-mouse-move ui x y)
     (ui-state-mx-set! ui x)
     (ui-state-my-set! ui y)
     (let ([a (ui-held ui)] [win (current-window)])
       (if a
-          (when ((ui-region-on a) (list 'drag x y (ui-state-clicks ui)))
+          (when (ui-on a (list 'drag x y (ui-state-clicks ui)))
             (ui-stale! ui)
             (invalidate! win))
           (begin
@@ -659,7 +693,11 @@
   (define (ui-follow! ui win x y)
     (let* ([r (ui-region-at ui x y)]
            [follow (and r (ui-region-follow r))]
-           [shown (and follow (cons (ui-region-id r) (follow x y)))])
+           [shown (and follow
+                       (cons (ui-region-id r)
+                             (if (fxlogbit? 2 (procedure-arity-mask follow))
+                                 (follow x y)
+                                 (follow x y r))))])
       (unless (equal? shown (ui-memo ui 'ui-follow #f))
         (ui-memo! ui 'ui-follow shown)
         (invalidate! win))))
@@ -673,7 +711,7 @@
       (when (eq? button 'left)
         (let ([a (ui-held ui)])
           (ui-state-active-set! ui #f)
-          (when (and a ((ui-region-on a) (list 'release x y)))
+          (when (and a (ui-on a (list 'release x y)))
             (ui-stale! ui))))
       (invalidate! (current-window))))
 
@@ -684,7 +722,7 @@
     (let ([x (ui-state-mx ui)] [y (ui-state-my ui)])
       (and (exists (lambda (r)
                      (and (ui-region-on r) (ui-region-in? r x y)
-                          ((ui-region-on r) (list 'wheel dy dx))))
+                          (ui-on r (list 'wheel dy dx))))
                    (ui-live ui))
            (begin (ui-stale! ui) #t))))
 
@@ -697,12 +735,12 @@
            [modal (find ui-region-modal? (ui-live ui))]
            [done?
             (cond
-              [(and f (ui-region-on f) ((ui-region-on f) (list 'key key mods)))]
+              [(and f (ui-region-on f) (ui-on f (list 'key key mods)))]
               [(and (eq? key 'tab) (member mods '(() (shift)))
                     (ui-tab! ui (if (null? mods) 1 -1)))]
               ;; a disabled one has no handler, and lets keys by
               [(and modal (ui-region-on modal))
-               ((ui-region-on modal) (list 'key key mods))
+               (ui-on modal (list 'key key mods))
                #t]
               [(and (eq? key 'escape) (ui-state-focus ui)) (ui-focus! ui #f) #t]
               [app-key (app-key (current-window) key mods)]
@@ -718,7 +756,7 @@
            [modal (find ui-region-modal? (ui-live ui))]
            [done?
             (cond
-              [(and f (ui-region-on f) ((ui-region-on f) (list 'text str)))]
+              [(and f (ui-region-on f) (ui-on f (list 'text str)))]
               [modal #t]
               [app-text (app-text (current-window) str)]
               [else #f])])
@@ -762,21 +800,40 @@
   ;; (no behavior), 'focus (tab by default), 'tip and 'doc (by default doc,
   ;; when it is given).
   (define (ui-pressable! ui id x y w h thunk keys opts . doc)
-    (let ([disabled? (plist-ref opts 'disabled #f)])
-      (ui-region!* ui id x y w h
-                   (and (not disabled?)
-                        (lambda (ev)
-                          (case (car ev)
-                            [(press)
-                             (and (eq? (list-ref ev 3) 'left)
-                                  (begin (thunk) #t))]
-                            [(key)
-                             (and (null? (caddr ev)) (memv (cadr ev) keys)
-                                  (begin (thunk) #t))]
-                            [else #f])))
-                   (if disabled? 'keep (plist-ref opts 'focus 'tab))
-                   (plist-ref opts 'tip #f) #f #f
-                   (plist-ref opts 'doc (if (pair? doc) (car doc) '())) #f)))
+    (ui-pressable!* ui id x y w h thunk keys opts
+                    (if (pair? doc) (car doc) '())))
+
+  ;; ui-pressable! with its doc as an argument. The region keeps thunk as
+  ;; its item, and its handler, which calls it, is made once for keys, so
+  ;; that a draw makes none.
+  (define (ui-pressable!* ui id x y w h thunk keys opts doc)
+    (let* ([disabled? (plist-ref opts 'disabled #f)]
+           [r (ui-region!* ui id x y w h
+                           (and (not disabled?) (ui-press-handler keys))
+                           (if disabled? 'keep (plist-ref opts 'focus 'tab))
+                           (plist-ref opts 'tip #f) #f #f
+                           (plist-ref opts 'doc doc) #f)])
+      (ui-region-item-set! r thunk)
+      r))
+
+  ;; Returns the handler of a region pressed like a button by a left press
+  ;; or one of keys: it calls the region's item.
+  (define (ui-press-handler keys)
+    (or (eq-hashtable-ref ui-press-handlers keys #f)
+        (let ([on (lambda (ev r)
+                    (and (ui-pressed? ev keys)
+                         (begin ((ui-region-item r)) #t)))])
+          (eq-hashtable-set! ui-press-handlers keys on)
+          on)))
+  (define ui-press-handlers (make-weak-eq-hashtable))
+
+  ;; Returns whether ev presses a button: a left press, or one of keys
+  ;; with no modifiers.
+  (define (ui-pressed? ev keys)
+    (case (car ev)
+      [(press) (eq? (list-ref ev 3) 'left)]
+      [(key) (and (null? (caddr ev)) (memv (cadr ev) keys) #t)]
+      [else #f]))
 
   ;;; ---------------------------------------------------------------- a draw
 
@@ -1032,25 +1089,67 @@
   ;; it. The toolbar's strip is drawn under the items. Returns the toolbar's
   ;; height.
   (define (ui-toolbar x y w items . opts)
-    (let*-values
-        ([(pad gap) (values (ui-pad) (ui-gap))]
-         [(end) (plist-ref opts 'end #f)]
-         [(flex) (plist-ref opts 'flex '(150 . 300))]
-         [(room) (- w pad pad (if end (+ (car end) gap) 0))]
-         ;; Whole pixels, so that a row the item fills exactly still fits.
-         [(fw) (floor (clamp (- room (apply + (filter-map car items))
+    (let* ([pad (ui-pad)] [gap (ui-gap)]
+           [end (plist-ref opts 'end #f)]
+           [flex (plist-ref opts 'flex '(150 . 300))]
+           ;; sums of three at most, which Chez does in line: more go
+           ;; through a list
+           [room (- (- w pad pad) (if end (+ (car end) gap) 0))]
+           ;; Whole pixels, so that a row the item fills exactly still fits.
+           [fw (floor (clamp (- room
+                                (fold-left (lambda (sum i)
+                                             (if (car i) (+ sum (car i)) sum))
+                                           0 items)
                                 (* gap (max 0 (- (length items) 1))))
                              (car flex) (cdr flex)))]
-         [(sizes) (map (lambda (i) (cons (or (car i) fw) (cadr i))) items)]
-         [(at height) (ui-flow (+ x pad) (+ y gap) room gap sizes)])
+           [height (ui-toolbar-walk items (+ x pad) (+ y gap) room gap fw #f
+                                    #f)])
       (ui-draw-surface x y w (+ height gap gap) '(toolbar))
-      (for-each (lambda (i s p) ((caddr i) (car p) (cdr p) (car s) (cdr s)))
-                items sizes at)
+      (ui-toolbar-walk items (+ x pad) (+ y gap) room gap fw #t #f)
       (when end   ; on the first row, level with its first item
         ((caddr end) (- (+ x w) pad (car end))
-                     (if (pair? at) (cdar at) (+ y gap))
-                     (car end) (if (pair? sizes) (cdar sizes) (cadr end))))
+                     (if (pair? items)
+                         (+ y gap (div (- (ui-toolbar-walk items (+ x pad) 0
+                                                           room gap fw #f #t)
+                                          (cadar items))
+                                       2))
+                         (+ y gap))
+                     (car end) (if (pair? items) (cadar items) (cadr end))))
       (+ height gap gap)))
+
+  ;; Walks a toolbar's items in rows, as ui-flow lays them out, the one
+  ;; with no width fw wide, and returns the rows' height; with draw?, it
+  ;; calls each item's draw where it goes, and with first?, it stops after
+  ;; the first row. It makes no list, so that a toolbar allocates nothing.
+  (define (ui-toolbar-walk items x y w gap fw draw? first?)
+    (let row ([items items] [ry y])
+      (if (null? items)
+          (max 0 (- ry y gap))
+          (let* ([rest (ui-toolbar-row-end items x w gap fw)]
+                 [rh (ui-toolbar-row-height items rest)])
+            (when draw? (ui-toolbar-place items rest x ry rh gap fw))
+            (if first? rh (row rest (+ ry rh gap)))))))
+
+  ;; Returns the items after the row that begins with items: it goes on
+  ;; while the next item fits.
+  (define (ui-toolbar-row-end items x w gap fw)
+    (let scan ([rest (cdr items)] [cx (+ x (or (caar items) fw) gap)])
+      (if (and (pair? rest) (<= (+ cx (or (caar rest) fw)) (+ x w)))
+          (scan (cdr rest) (+ cx (or (caar rest) fw) gap))
+          rest)))
+
+  ;; Returns the height of the row of items up to rest: its tallest item's.
+  (define (ui-toolbar-row-height items rest)
+    (let tallest ([is items] [rh 0])
+      (if (eq? is rest) rh (tallest (cdr is) (max rh (cadar is))))))
+
+  ;; Calls the draw of each item of the row up to rest, rh high, from x.
+  (define (ui-toolbar-place items rest x ry rh gap fw)
+    (let place ([is items] [cx x])
+      (unless (eq? is rest)
+        (let ([iw (or (caar is) fw)] [ih (cadar is)])
+          ((caddar is) cx (+ ry (div (- rh ih) 2)) iw ih)
+          (place (cdr is) (+ cx iw gap))))))
 
   ;;; ------------------------------------------------------------------
   ;;; shared drawing
@@ -1300,19 +1399,28 @@
                          'text-faint]
                         [else 'text])]
            [text (ui-label-text flags text)]
-           [lh (font-line-height font)]
-           [at (lambda (s)
-                 (cond [(memq 'right flags) (- (+ x w) (text-width s font))]
-                       [(memq 'center flags)
-                        (+ x (/ (- w (text-width s font)) 2))]
-                       [else x]))])
+           [lh (font-line-height font)])
       (if (memq 'wrap flags)
-          (fold-left (lambda (y line) (draw-text (at line) y line color font)
-                       (+ y lh))
-                     y (ui-label-lines text w font))
-          (let ([s (text-fit text w font)])
-            (draw-text (at s) (+ y (max 0 (/ (- h lh) 2))) s color font)
+          (let each ([lines (ui-label-lines text w font)] [y y])
+            (if (null? lines)
+                y
+                (begin
+                  (ui-label-line x y w lh (car lines) flags color font)
+                  (each (cdr lines) (+ y lh)))))
+          (begin
+            (ui-label-line x y w (max h lh) (text-fit text w font) flags color
+                           font)
             (+ y (max h lh))))))
+
+  ;; Draws s, a line of a label, in the box x y w h: at x, at the right or
+  ;; centered across as flags say, and centered in h.
+  (define (ui-label-line x y w h s flags color font)
+    (let* ([right? (memq 'right flags)]
+           [center? (and (not right?) (memq 'center flags))]
+           [tw (if (or right? center?) (text-width s font) 0)])
+      (ui-with-centered (tx ty) ((if right? (- (+ x w) tw) x) y
+                                 (if center? w tw) h tw (font-line-height font))
+        (draw-text tx ty s color font))))
 
   ;; Returns (values w h); w matters only with wrap.
   (define-part (ui-label-size flags text w)
@@ -1325,17 +1433,32 @@
   ;; Returns a wrapped label's lines at w, broken as text boxes break them
   ;; (a word wider than w too), each without the space it ends in at a soft
   ;; break.
+  ;; The lines are kept by the text, with the width and the font they were
+  ;; wrapped for, so that a label drawn again as wide wraps nothing again.
   (define (ui-label-lines text w font)
-    (let ([n (string-length text)])
-      (map (lambda (row)
-             (let ([s (car row)] [e (cdr row)])
-               (substring text s
-                          (if (and (< s e n)
-                                   (char=? (string-ref text (- e 1)) #\space)
-                                   (not (char=? (string-ref text e) #\newline)))
-                              (- e 1)
-                              e))))
-           (vector->list (edit-wrap text w (lambda (s) (text-width s font)))))))
+    (let ([f (get-font font)]
+          [kept (eq-hashtable-ref ui-label-wraps text #f)])
+      (if (and kept (eqv? (vector-ref kept 0) w) (eq? (vector-ref kept 1) f))
+          (vector-ref kept 2)
+          (let* ([n (string-length text)]
+                 [lines
+                  (map (lambda (row)
+                         (let ([s (car row)] [e (cdr row)])
+                           (substring
+                            text s
+                            (if (and (< s e n)
+                                     (char=? (string-ref text (- e 1)) #\space)
+                                     (not (char=? (string-ref text e)
+                                                  #\newline)))
+                                (- e 1)
+                                e))))
+                       (vector->list
+                        (edit-wrap text w (lambda (s) (text-width s f)))))])
+            (eq-hashtable-set! ui-label-wraps text (vector w f lines))
+            lines))))
+
+  ;; What ui-label-lines wrapped, by the text: a cache.
+  (define ui-label-wraps (make-weak-eq-hashtable))
 
   ;; Returns text wrapped at w in font as text boxes wrap it (a long word
   ;; breaks), as (values lines cut?): at most n lines, the last ending in
@@ -1402,7 +1525,15 @@
   ;; The bar lies over the content, which never reflows for it; content
   ;; that keeps clear of it asks how far (ui-scrollbar-inset).
   (define (ui-scroll ui id x y w h body)
-    (ui-scroll-view ui id x y w h body #f))
+    (ui-scroll-view ui id x y w h ui-scroll-call body #f))
+
+  ;; ui-scroll with body (lambda (top arg) ...) given arg: a body made once,
+  ;; with what it draws in arg, so that a draw makes no closure.
+  (define (ui-scroll* ui id x y w h body arg)
+    (ui-scroll-view ui id x y w h body arg #f))
+
+  (define (ui-scroll-call top body) (body top))
+  (define (ui-scroll-call-wide left top body) (body left top))
 
   ;; A scroll view whose content may be wider than it, too: body is (lambda
   ;; (left top) ...), and returns where the content ends as (values right
@@ -1410,11 +1541,11 @@
   ;; style's own bar, transposed), as does the wheel turned sideways; where
   ;; both bars show, the one at the side stops short of the one across.
   (define (ui-scroll-wide ui id x y w h body)
-    (ui-scroll-view ui id x y w h body #t))
+    (ui-scroll-view ui id x y w h ui-scroll-call-wide body #t))
 
   ;; A scroll view's memory, under its id (and a wide one's across, under
   ;; xid): (off . most), how far it is scrolled and how far it can be.
-  (define (ui-scroll-view ui id x y w h body wide?)
+  (define (ui-scroll-view ui id x y w h body arg wide?)
     (let* ([xid (and wide? (ui-id ui id 'across))]
            [m (ui-memo ui id '(0 . 0))]
            [off (car m)]
@@ -1428,7 +1559,8 @@
            [below (ui-scroll-below wide? always?
                                    (if wide? (cdr (ui-memo ui xid '(0 . 0))) 0)
                                    h)])
-      (ui-region!* ui id x y w h (lambda (ev) (ui-scroll-wheel ui id xid ev))
+      (ui-region!* ui id x y w h
+                   (if wide? ui-scroll-wheel-wide ui-scroll-wheel-narrow)
                    #f #f #f #f '() #f)
       (let* ([before (ui-state-count ui)]
              [bottom
@@ -1437,14 +1569,15 @@
                     ;; a wide view keeps how far its content goes on past
                     ;; its right edge as its body returns, which spares a
                     ;; pair for the two ends
-                    (let-values ([(right bottom) (body (- x offx) (- y off))])
+                    (let-values ([(right bottom)
+                                  (body (- x offx) (- y off) arg)])
                       (let ([mostx (max 0 (- right (- x offx) w))])
                         (ui-scroll-memo! ui xid
                                          (clamp (car (ui-memo ui xid '(0 . 0)))
                                                 0 mostx)
                                          mostx))
                       bottom)
-                    (body (- y off))))]
+                    (body (- y off) arg)))]
              [mx (if wide? (ui-memo ui xid '(0 . 0)) '(0 . 0))]
              [newx (car mx)]
              [mostx (cdr mx)]
@@ -1504,12 +1637,11 @@
                               (values (if (eq? side 'left) x (- (+ x w) bw))
                                       y (- h aw)))])
               (ui-scrollbar ui bid bx by bw bh new content vh
-                            (lambda (off) (ui-scroll-memo! ui id off most)))
+                            ui-scroll-set-off!)
               (when out?   ; for the frame's over pass: ui-frame-scrollbar
                 (hashtable-set! (window-props win) 'scrollbar
-                                (let ([content (max content vh 1)])
-                                  (list bx by bw bh (ui-flags ui bid)
-                                        (/ new content) (/ vh content)))))))
+                                (list bx by bw bh (ui-flags ui bid) new
+                                      (max content vh 1) vh)))))
           (when across?
             ;; it stops short of a bar at the side, inside the view
             (let ([side? (and (not out?) (ui-scrollbar-shows? most)
@@ -1517,7 +1649,23 @@
               (ui-scrollbar-across
                ui xbid (if (and side? (eq? side 'left)) (+ x bw) x)
                (- (+ y h) aw) (if side? (- w bw) w) aw newx (+ mostx w) w
-               (lambda (off) (ui-scroll-memo! ui xid off mostx)))))))))
+               ui-scroll-set-offx!)))))))
+
+  ;; A view's handlers, made once: its wheel, by whether it is wide, and
+  ;; what its bars set, read from its bar's region (its id is the view's
+  ;; id, then bar; or across and bar).
+  (define (ui-scroll-wheel-narrow ev r)
+    (ui-scroll-wheel (ui-region-ui r) (ui-region-id r) #f ev))
+  (define (ui-scroll-wheel-wide ev r)
+    (let ([ui (ui-region-ui r)] [id (ui-region-id r)])
+      (ui-scroll-wheel ui id (ui-id ui id 'across) ev)))
+  (define (ui-scroll-set-off! off r)
+    (let* ([ui (ui-region-ui r)] [id (car (ui-region-id r))])
+      (ui-scroll-memo! ui id off (cdr (ui-memo ui id '(0 . 0))))))
+  (define (ui-scroll-set-offx! off r)
+    (let* ([ui (ui-region-ui r)]
+           [xid (ui-id ui (car (ui-region-id r)) 'across)])
+      (ui-scroll-memo! ui xid off (cdr (ui-memo ui xid '(0 . 0))))))
 
   ;; How much of a view w wide, h high, its bars take that are always
   ;; there, if it is wide: the one at the left, which content keeps clear
@@ -1582,38 +1730,44 @@
 
   ;; Returns the areas of a bar across at x y w h: the style's areas for a
   ;; bar at the side, transposed.
-  (define (ui-scrollbar-areas-across x y w h start size)
-    (map (lambda (a)
-           (list (car a) (caddr a) (cadr a) (list-ref a 4) (cadddr a)))
-         (ui-scrollbar-areas y x h w start size)))
-
   ;; ui-scrollbar and ui-scrollbar-across: the bar's areas are found as an
   ;; event comes, from what this draw had, and its drawing finds its own.
   (define (ui-scrollbar-of ui id x y w h off content view set-off! across?
                            opts)
     (let* ([lispm? (eq? (theme 'scrollbar-input) 'lispm)]
            [content (max content view 1)]
-           [start (/ off content)] [size (/ view content)])
-      (ui-region!* ui id x y w h
-        (lambda (ev)
-          (ui-scrollbar-event ui id x y w h off content view set-off! across?
-                              opts ev))
-        'keep #f
-        ;; the Lisp machines' pointer turns into a double-headed arrow over
-        ;; the bar (UG p.2742; mouse.lisp:1032-1037)
-        (and lispm? (if across? 'resize-ew 'resize-ns))
-        #f
-        (if lispm?
-            (lambda (px py)
-              (let-values ([(areas t0 tl k0 kl)
-                            (ui-scrollbar-layout x y w h start size across?)])
-                (ui-lispm-scroll-doc areas across? k0 kl (if across? px py)
-                                     (plist-ref opts 'noun "contents"))))
-            '((L . "Scroll")))
-        #f)
+           ;; what its handler reads past its region, made once for the bar
+           [b (let ([key (ui-id ui id 'state)])
+                (or (ui-memo ui key #f)
+                    (let ([b (make-ui-bar 0 1 1 #f #f '())])
+                      (ui-memo! ui key b)
+                      b)))]
+           [r (ui-region!*
+               ui id x y w h ui-scrollbar-handler 'keep #f
+               ;; the Lisp machines' pointer turns into a double-headed
+               ;; arrow over the bar (UG p.2742; mouse.lisp:1032-1037)
+               (and lispm? (if across? 'resize-ew 'resize-ns))
+               #f
+               (if lispm?
+                   (lambda (px py)
+                     (let-values ([(t0 tl k0 kl)
+                                   (ui-scrollbar-layout x y w h off content view
+                                                        across?)])
+                       (ui-lispm-scroll-doc across? k0 kl (if across? px py)
+                                            (plist-ref opts 'noun
+                                                       "contents"))))
+                   '((L . "Scroll")))
+               #f)])
+      (ui-bar-off-set! b off)
+      (ui-bar-content-set! b content)
+      (ui-bar-view-set! b view)
+      (ui-bar-set-off!-set! b set-off!)
+      (ui-bar-across?-set! b across?)
+      (ui-bar-opts-set! b opts)
+      (ui-region-item-set! r b)
       (when lispm?
         (ui-scrollbar-repeat! ui id x y w h off content view set-off! across?
-                              opts))
+                              opts r))
       ;; in the margin, drawn only while the pointer is over it or it is
       ;; held, its region kept so that the first press there takes
       (when (or (not (eq? (theme 'scrollbar-show) 'bar))
@@ -1623,28 +1777,43 @@
                                              [(null? own) '(across)]
                                              [else (cons 'across own)]))])
           (if across?
-              (with-transpose (ui-draw-scrollbar y x h w flags start size))
-              (ui-draw-scrollbar x y w h flags start size))))))
+              (with-transpose
+               (ui-draw-scrollbar y x h w flags off content view))
+              (ui-draw-scrollbar x y w h flags off content view))))))
 
-  ;; Returns the areas of a bar at x y w h, across or at the side, and,
-  ;; along it, where its thumb starts and how long it is, and the same of
-  ;; the track that the thumb travels (the whole bar, unless its areas give
-  ;; one), as (values areas t0 tl k0 kl).
-  (define (ui-scrollbar-layout x y w h start size across?)
-    (let* ([areas (if across?
-                      (ui-scrollbar-areas-across x y w h start size)
-                      (ui-scrollbar-areas x y w h start size))]
-           [thumb (cdr (assq 'thumb areas))]
-           [track (assq 'track areas)])
-      (values areas
-              (if across? (car thumb) (cadr thumb))
-              (if across? (caddr thumb) (cadddr thumb))
-              (cond [(not track) (if across? x y)]
-                    [across? (cadr track)]
-                    [else (caddr track)])
-              (cond [(not track) (if across? w h)]
-                    [across? (cadddr track)]
-                    [else (list-ref track 4)]))))
+  ;; What a bar's handler reads that its region does not hold: made once
+  ;; for each bar, and filled again at each draw.
+  (define-record-type ui-bar
+    (nongenerative schevana-ui-bar-1)
+    (fields (mutable off) (mutable content) (mutable view) (mutable set-off!)
+            (mutable across?) (mutable opts)))
+
+  ;; A bar's handler, made once: the bar's frame is its region's.
+  (define (ui-scrollbar-handler ev r)
+    (let ([b (ui-region-item r)])
+      (ui-scrollbar-event (ui-region-ui r) (ui-region-id r) (ui-region-fx r)
+                          (ui-region-fy r) (ui-region-fw r) (ui-region-fh r)
+                          (ui-bar-off b) (ui-bar-content b) (ui-bar-view b)
+                          (ui-bar-set-off! b) (ui-bar-across? b) (ui-bar-opts b)
+                          ev r)))
+
+  ;; Calls a bar's set-off! with off, and with the bar's region r too when
+  ;; it takes two arguments and not one.
+  (define (ui-set-off! set-off! off r)
+    (if (fxlogbit? 1 (procedure-arity-mask set-off!))
+        (set-off! off)
+        (set-off! off r)))
+
+  ;; Returns, along a bar at x y w h, across or at the side, where its
+  ;; thumb starts and how long it is, and the same of the track that the
+  ;; thumb travels, as (values t0 tl k0 kl). A bar across has the style's
+  ;; areas for a bar at the side, transposed.
+  (define (ui-scrollbar-layout x y w h off content view across?)
+    (let-values ([(tx ty tw th k0 kl)
+                  (if across?
+                      (ui-scrollbar-areas y x h w off content view)
+                      (ui-scrollbar-areas x y w h off content view))])
+      (values ty th k0 kl)))
 
   ;; Whether a press of button with Shift held goes to the other end, as a
   ;; double click does on the CADR's bar.
@@ -1654,21 +1823,21 @@
   ;; What a press, a drag or the wheel does on a bar that a draw made at x
   ;; y w h (ui-scrollbar-of), over content from off on.
   (define (ui-scrollbar-event ui id x y w h off content view set-off! across?
-                              opts ev)
+                              opts ev r)
     (let*-values ([(lispm?) (eq? (theme 'scrollbar-input) 'lispm)]
                   [(lh) (plist-ref opts 'line (theme 'scrollbar-line-height))]
                   [(most) (- content view)]
-                  [(areas t0 tl k0 kl)
-                   (ui-scrollbar-layout x y w h (/ off content) (/ view content)
-                                        across?)])
+                  [(t0 tl k0 kl)
+                   (ui-scrollbar-layout x y w h off content view across?)])
       (define (at px py) (if across? px py))
       ;; where a Lisp machine's button scrolls to from base
       (define (to p base button twice?)
-        (ui-lispm-scroll-offset areas across? (if across? x y) (if across? w h)
-                                k0 kl p base content view lh button twice?))
-      (define (thumb-to! p)
-        (set-off! (clamp (* most (/ (- p k0) (max 1 (- kl tl)))) 0 most))
-        #t)
+        (ui-lispm-scroll-offset (if across? x y) (if across? w h) k0 kl p base
+                                content view lh button twice?))
+      ;; the offset the thumb stands for, d pixels along from where it was
+      ;; at offset from
+      (define (moved from d)
+        (clamp (+ from (* most (/ d (max 1 (- kl tl))))) 0 most))
       (case (car ev)
         [(press)
          (if lispm?
@@ -1683,20 +1852,35 @@
                               (cdr last)
                               off)])
                (when (= clicks 1) (ui-memo! ui key (cons button off)))
-               (set-off! (to (at (cadr ev) (caddr ev)) base button
-                             (or double? (ui-scrollbar-shift? button))))
+               (ui-set-off! set-off!
+                            (to (at (cadr ev) (caddr ev)) base button
+                                (or double? (ui-scrollbar-shift? button)))
+                            r)
                (ui-memo! ui (ui-id ui id 'hold)
                          (and delay (memq button '(left right))
                               (list button (+ (now-ms) delay) 0)))
                #t)
+             ;; a press on the thumb leaves the view where it is, one
+             ;; beside it brings the thumb's middle there; a drag then moves
+             ;; the view as far as the pointer moves along the track
              (and (eq? (list-ref ev 3) 'left)
                   (let* ([p (at (cadr ev) (caddr ev))]
-                         [grab (if (<= t0 p (+ t0 tl)) (- p t0) (/ tl 2))])
-                    (ui-memo! ui (ui-id ui id 'grab) grab)
-                    (thumb-to! (- p grab)))))]
+                         [new (if (<= t0 p (+ t0 tl))
+                                  off
+                                  (moved off (- p (/ tl 2) t0)))])
+                    (unless (= new off) (ui-set-off! set-off! new r))
+                    (ui-memo! ui (ui-id ui id 'grab) (cons p new))
+                    #t)))]
         [(drag) (and (not lispm?)
-                     (thumb-to! (- (at (cadr ev) (caddr ev))
-                                   (ui-memo ui (ui-id ui id 'grab) 0))))]
+                     (let ([g (ui-memo ui (ui-id ui id 'grab) #f)])
+                       (and g
+                            (begin
+                              (ui-set-off! set-off!
+                                           (moved (cdr g)
+                                                  (- (at (cadr ev) (caddr ev))
+                                                     (car g)))
+                                           r)
+                              #t))))]
         ;; The wheel scrolls as over the view, since an outside bar lies over
         ;; no view; over a bar across, turned either way.
         [(wheel)
@@ -1704,7 +1888,7 @@
                        (- (cadr ev) (caddr ev))
                        (cadr ev))]
                 [new (clamp (- off (* d (ui-scroll-step))) 0 most)])
-           (and (not (= new off)) (begin (set-off! new) #t)))]
+           (and (not (= new off)) (begin (ui-set-off! set-off! new r) #t)))]
         [else #f])))
 
   ;; A button held over a Lisp machine's bar at x y w h repeats what its
@@ -1716,7 +1900,7 @@
   ;; up to scrollbar-repeat-fastest lines or scrollbar-repeat-screens
   ;; screens a second.
   (define (ui-scrollbar-repeat! ui id x y w h off content view set-off! across?
-                                opts)
+                                opts r)
     (let* ([key (ui-id ui id 'hold)] [hold (ui-memo ui key #f)])
       (when hold
         (let ([button (car hold)] [due (cadr hold)] [k (caddr hold)]
@@ -1726,13 +1910,12 @@
              (ui-memo! ui key #f)]
             [(< (now-ms) due) (ui-due! ui due)]
             [else
-             (let*-values ([(areas t0 tl k0 kl)
-                            (ui-scrollbar-layout x y w h (/ off content)
-                                                 (/ view content) across?)]
+             (let*-values ([(t0 tl k0 kl)
+                            (ui-scrollbar-layout x y w h off content view
+                                                 across?)]
                            [(new)
                             (ui-lispm-scroll-offset
-                             areas across? (if across? x y) (if across? w h)
-                             k0 kl
+                             (if across? x y) (if across? w h) k0 kl
                              (if across? (ui-state-mx ui) (ui-state-my ui))
                              off content view lh button
                              (ui-scrollbar-shift? button))]
@@ -1744,7 +1927,7 @@
                                               (/ view lh))))
                                  (/ (expt 0.8 k)
                                     (theme 'scrollbar-repeat-slowest)))])
-                     (set-off! new)
+                     (ui-set-off! set-off! new r)
                      (ui-memo! ui key
                                (list button
                                      (+ (now-ms) (exact (round (* 1000 s))))
@@ -1753,13 +1936,8 @@
 
   ;; Returns the end box that p along a bar lies in, as its areas' (up x y w
   ;; h) or (down x y w h), or #f.
-  (define (ui-scrollbar-end areas across? p)
-    (find (lambda (a)
-            (and (memq (car a) '(up down))
-                 (let ([a0 (if across? (cadr a) (caddr a))]
-                       [al (if across? (cadddr a) (list-ref a 4))])
-                   (and (<= a0 p) (< p (+ a0 al))))))
-          areas))
+  (define (ui-scrollbar-end k0 kl p)
+    (cond [(< p k0) 'up] [(>= p (+ k0 kl)) 'down] [else #f]))
 
   ;; Returns how far along the track from k0, kl long, p lies: 0 to 1.
   (define (ui-scrollbar-part k0 kl p) (/ (clamp (- p k0) 0 kl) (max 1 kl)))
@@ -1774,17 +1952,17 @@
   ;; end. In an end box (Genera's up and down) the left and right buttons
   ;; scroll a line (up) or a page (down), and the middle goes to the start
   ;; or the end.
-  (define (ui-lispm-scroll-offset areas across? b l k0 kl p off content view
-                                  lh button twice?)
+  (define (ui-lispm-scroll-offset b l k0 kl p off content view lh button
+                                  twice?)
     (let* ([line (* lh (floor (/ (clamp (- p b) 0 l) lh)))]
            [page (* lh (max 1 (floor (/ (- view (- lh 1)) lh))))]
            [most (max 0 (- content view))]
-           [end (ui-scrollbar-end areas across? p)])
+           [end (ui-scrollbar-end k0 kl p)])
       (clamp (if end
                  (case button
-                   [(middle) (if (eq? (car end) 'up) 0 most)]
-                   [(left) (+ off (if (eq? (car end) 'up) lh page))]
-                   [(right) (- off (if (eq? (car end) 'up) lh page))]
+                   [(middle) (if (eq? end 'up) 0 most)]
+                   [(left) (+ off (if (eq? end 'up) lh page))]
+                   [(right) (- off (if (eq? end 'up) lh page))]
                    [else off])
                  (case button
                    [(middle)
@@ -1800,13 +1978,13 @@
   ;; p.2563-2564) or along the shaft (UID p.1297), noun being what it calls
   ;; the content; or the CADR's, whose double click goes to the other end
   ;; (mouse.lisp:944-946).
-  (define (ui-lispm-scroll-doc areas across? k0 kl p noun)
-    (let ([end (ui-scrollbar-end areas across? p)]
+  (define (ui-lispm-scroll-doc across? k0 kl p noun)
+    (let ([end (ui-scrollbar-end k0 kl p)]
           [cadr? (theme 'scrollbar-double-click)])
       (map cons
            (cond [end '(L M R)] [cadr? '(L L2 M R)] [else '(L sh-L M R)])
            (if end
-               (if (eq? (car end) 'up)
+               (if (eq? end 'up)
                    (if across?
                        '("Next column" "Leftmost column" "Previous column")
                        '("Next line" "First screen" "Previous line"))
@@ -1898,29 +2076,48 @@
     (let ([b (window-ref win 'scrollbar)])
       (when b
         (let-values ([(cx cy cw ch) (content-rect win)])
-          (apply (lambda (x y w h flags start size)
-                   (ui-draw-scrollbar (+ cx x) (+ cy y) w h flags start size))
+          (apply (lambda (x y w h flags off content view)
+                   (ui-draw-scrollbar (+ cx x) (+ cy y) w h flags off content
+                                      view))
                  b)))))
 
   ;; How far one wheel step scrolls: three lines.
   (define (ui-scroll-step) (* 3 (font-line-height 'ui)))
 
-  ;; Returns the bar's areas, each (name x y w h): its thumb, and the track
-  ;; the thumb travels along if that is not the whole bar. start and size
-  ;; are the view's top and height as fractions of the content.
-  (define-part (ui-scrollbar-areas x y w h start size)
-    (let ([th (min h (max (* 2 (font-line-height 'ui)) (* size h)))])
-      (list (list 'thumb x
-                  (+ y (if (< size 1) (* (- h th) (/ start (- 1 size))) 0))
-                  w th))))
+  ;; Returns the bar's areas, for a view, view high, over content shown
+  ;; from off, all whole numbers, as (values tx ty tw th k0 kl): its thumb,
+  ;; and along the bar the track the thumb travels, the whole bar unless
+  ;; the style keeps boxes at its ends. They are values, not a list, so that
+  ;; a bar drawn again allocates nothing for them.
+  (define-part (ui-scrollbar-areas x y w h off content view)
+    (let-values ([(ty th) (ui-scrollbar-thumb y h (* 2 (font-line-height 'ui))
+                                              off content view)])
+      (values x ty w th y h)))
 
-  (define-part (ui-draw-scrollbar x y w h flags start size)
-    (let ([t (cdr (assq 'thumb (ui-scrollbar-areas x y w h start size)))])
-      (fill-box (+ x 2) (+ (cadr t) 2) (- w 5) (- (cadddr t) 4)
-                (alpha 'text (if (or (memq 'hover flags) (memq 'pressed flags))
-                                 0.4
-                                 0.2))
+  ;; Returns a thumb along a track from t0, l long, for a view, view long,
+  ;; over content shown from off, as (values start length), in whole
+  ;; pixels, at least least long: what a style's areas lay out.
+  (define (ui-scrollbar-thumb t0 l least off content view)
+    (let ([tl (min l (max least (div (* view l) (max content 1))))])
+      (values (+ t0 (if (< view content)
+                        (div (* (- l tl) off) (- content view))
+                        0))
+              tl)))
+
+  (define-part (ui-draw-scrollbar x y w h flags off content view)
+    (let-values ([(tx ty tw th k0 kl)
+                  (ui-scrollbar-areas x y w h off content view)])
+      (fill-box (+ x 2) (+ ty 2) (- w 5) (- th 4)
+                (if (or (memq 'hover flags) (memq 'pressed flags))
+                    'scrollbar-thumb-hot
+                    'scrollbar-thumb)
                 2.5)))
+
+  ;; The thumb's colors, at rest and under the pointer.
+  (at-load
+   (color-default! 'scrollbar-thumb (alpha 'text 0.2)))
+  (at-load
+   (color-default! 'scrollbar-thumb-hot (alpha 'text 0.4)))
 
   ;;; ------------------------------------------------------------------
   ;;; popups: what menus, toasts, dialogs, calendars, tooltips and the

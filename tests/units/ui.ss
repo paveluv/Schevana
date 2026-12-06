@@ -650,3 +650,39 @@
   (for-each close-window! (list a b c d)))
 (set! *apps* (remp (lambda (a) (memq (app-name a) '(ui-iconed ui-plain)))
                    *apps*))
+
+;; A region's handler, and its follow, given the region when they take it.
+(let* ([got '()] [followed #f]
+       [win (test-kit-window
+             "Protocol"
+             (lambda (ui w h)
+               (ui-region-item-set!
+                (ui-region!* ui 'two 10 10 80 30
+                             (lambda (ev r)
+                               (set! got (cons (list (car ev) (ui-region-id r)
+                                                     (ui-region-item r)
+                                                     (eq? (ui-region-ui r) ui))
+                                               got))
+                               #t)
+                             #f #f #f #f '()
+                             (lambda (x y r) (set! followed (ui-region-id r))))
+                'item)
+               (ui-region!* ui 'one 10 50 80 30
+                            (lambda (ev)
+                              (set! got (cons (list (car ev) 'one) got))
+                              #t)
+                            #f #f #f #f '() #f)))])
+  (steps 2)
+  (test-click! win 'two)
+  (test-click! win 'one)
+  (steps 1)
+  (close-window! win)
+  (steps 1)
+  (check "a region's handler that takes two arguments is given its region \
+          too, its ui, id and item, so that a widget can make one handler \
+          for every draw; one that takes one is given the event alone; a \
+          follow that takes three is given the region too"
+         (and (equal? (reverse got)
+                      '((press two item #t) (release two item #t)
+                        (press one) (release one)))
+              (eq? followed 'two))))

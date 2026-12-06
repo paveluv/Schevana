@@ -115,14 +115,11 @@
                          [(before) (ui-scroll-test-off win)]
                          [(cx cy cw ch) (content-rect win)]
                          [(f) (ui-region-frame (test-region ui '(v bar)))]
-                         [(areas) (ui-scrollbar-areas (car f) (cadr f)
-                                                      (caddr f) (cadddr f)
-                                                      (/ before 1000) 1/5)]
-                         [(thumb) (cdr (assq 'thumb areas))]
-                         [(track) (cdr (assq 'track areas))]
+                         [(tx ty tw th k0 kl)
+                          (ui-scrollbar-areas (car f) (cadr f) (caddr f)
+                                              (cadddr f) before 1000 200)]
                          [(x) (exact (round (+ cx (car f) (/ (caddr f) 2))))]
-                         [(y) (exact (round (+ cy (cadr thumb)
-                                               (/ (cadddr thumb) 2))))])
+                         [(y) (exact (round (+ cy ty (/ th 2))))])
              (inject! `(mouse-move ,x ,y) `(mouse-down ,x ,y left 1)
                       `(mouse-up ,x ,y left))
              (steps 2)
@@ -131,8 +128,7 @@
                         `(mouse-up ,x ,(+ y 20) left))
                (steps 2)
                (let ([dragged (ui-scroll-test-off win)]
-                     [want (+ before (* 20 (/ 800 (- (cadddr track)
-                                                     (cadddr thumb)))))])
+                     [want (+ before (* 20 (/ 800 (- kl th))))])
                  (close-window! win)
                  (reset-style! 'scrollbar-input)
                  (set-style! 'mac)
@@ -367,12 +363,12 @@
               [cadr (ui-scroll-test-full 'cadr bars)]
               [full? (ui-scroll-test-full 'genera
                        (lambda (win ui)
-                         (let* ([f (ui-region-frame
-                                    (test-region ui '(some bar)))]
-                                [a (apply ui-scrollbar-areas
-                                          (append f '(0 1)))])
-                           (equal? (cdr (assq 'thumb a))
-                                   (cdr (assq 'track a))))))]
+                         (let ([f (ui-region-frame
+                                   (test-region ui '(some bar)))])
+                           (let-values ([(tx ty tw th k0 kl)
+                                         (apply ui-scrollbar-areas
+                                                (append f '(0 1 1)))])
+                             (and (= ty k0) (= th kl))))))]
               [pressed (ui-scroll-test-full 'genera
                          (lambda (win ui)
                            (test-click! win '(some bar))
@@ -560,11 +556,11 @@
                        '(300 . 220))]
                 [draw (lambda ()
                         (fluid-let ([ui-draw-scrollbar
-                                     (lambda (x y w h fs start size)
+                                     (lambda (x y w h fs o c v)
                                        (if (= w 10)
                                            (set! flags fs)
                                            (set! view fs))
-                                       (real x y w h fs start size))])
+                                       (real x y w h fs o c v))])
                           (invalidate! win)
                           (steps 2))
                         (and (memq 'unasked flags) #t))]
@@ -590,7 +586,7 @@
                                      (lambda ()
                                        (fill-box 0 0 18 64 'window-bg)
                                        (ui-draw-scrollbar 0 0 18 64 flags 0
-                                                          1/4)))
+                                                          4 1)))
                               (list (cons (color->pixel 'window-bg) #\.))))))]
               [asked (picture '())] [unasked (picture '(unasked))])
          (and (not (equal? asked unasked))

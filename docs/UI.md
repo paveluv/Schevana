@@ -497,3 +497,32 @@ arguments, so every state can be drawn from made-up flags:
                     '(() (hover) (pressed) (primary))
                     '(10 110 210 310))))
 ```
+
+## A widget of your own
+
+A widget records a region with `ui-region!`: its id, its box, and options,
+among them `'on`, a handler of the events that come to it, true when it
+handled one. A handler that takes two arguments is also given its region,
+whose id and item (`ui-region-item-set!`, any value) say which of a
+widget's pieces it is, and whose ui (`ui-region-ui`) is the widget's. Such
+a handler can be made once, outside the draw, and given to every region
+of every draw, so that drawing the widget makes no closure:
+
+```scheme
+(define (swatch-pressed ev r)
+  (and (eq? (car ev) 'press)
+       (begin (notify (format "~a" (ui-region-item r))) #t)))
+(apply open-window "Swatches" 'size '(240 . 60)
+  'draw (lambda (win w h)
+          (let ([ui (window-ref win 'ui)])
+            (ui-begin! ui)
+            (for-each (lambda (color i)
+                        (ui-region-item-set!
+                         (ui-region! ui (list 'swatch i) (+ 20 (* i 50)) 15
+                                     40 30 'on swatch-pressed)
+                         color)
+                        (fill-box (+ 20 (* i 50)) 15 40 30 color 4))
+                      '(red green accent) '(0 1 2))
+            (ui-end! ui w h)))
+  (ui-handlers (make-ui)))
+```

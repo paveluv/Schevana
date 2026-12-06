@@ -257,13 +257,13 @@
                      (ui-draw-card x y w h f)))]
            [y (row y "ui-draw-scrollbar" (* 2 rh)
                    (lambda (x y w h f)
-                     (ui-draw-scrollbar x y (ui-scrollbar-width) h f 1/5 2/5)))]
+                     (ui-draw-scrollbar x y (ui-scrollbar-width) h f 1 5 2)))]
            [y (row y "ui-draw-scrollbar across" rh
                    (lambda (x y w h f)
                      (let ([bw (ui-scrollbar-width)])
                        (with-transpose
-                         (ui-draw-scrollbar y x bw w (cons 'across f)
-                                            1/5 2/5)))))]
+                         (ui-draw-scrollbar y x bw w (cons 'across f) 1 5
+                                            2)))))]
            [y (row y "ui-draw-split" rh
                    (lambda (x y w h f)
                      (ui-draw-split (+ x (quotient w 2)) y h f)))]
@@ -581,8 +581,12 @@
                                                 '("one" "two" "three"))))))]
            [y (areas y "ui-scrollbar-areas" (ui-scrollbar-width) 160
                      (lambda (ax ay)
-                       (ui-scrollbar-areas ax ay (ui-scrollbar-width) 160
-                                           1/5 2/5)))]
+                       (let-values ([(tx ty tw th k0 kl)
+                                     (ui-scrollbar-areas
+                                      ax ay (ui-scrollbar-width) 160 1 5 2)])
+                         (list (list 'thumb tx ty tw th)
+                               (list 'track ax k0 (ui-scrollbar-width)
+                                     kl)))))]
            [y (areas y "ui-banner-areas" 320 (ui-banner-height)
                      (lambda (ax ay)
                        (ui-banner-areas ax ay 320 (ui-banner-height) "Title"

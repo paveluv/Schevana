@@ -1772,9 +1772,13 @@
         pixels and scales both ends (SCROLL-BAR-DRAW), with no least length"
        (with-style 'cadr
          (lambda ()
-           (let ([thumb (lambda (start size)
-                          (cdr (assq 'thumb (cadr-scrollbar-areas
-                                             0 0 3 105 start size))))])
+           (let ([thumb (lambda (off content view)
+                          (call-with-values
+                            (lambda ()
+                              (cadr-scrollbar-areas 0 0 3 105 off content
+                                                    view))
+                            (lambda (tx ty tw th k0 kl)
+                              (list tx ty tw th))))])
              (and (= (theme 'text-blink-ms) 250)
                   (= (genera-choice-side) 12)
                   (= (theme 'menu-item-height) 15)
@@ -1782,8 +1786,8 @@
                   (= (taskbar-height) 24)
                   (equal? (font-family (get-font (theme 'label-hint-font)))
                           "CADR TR10 Italic")
-                  (equal? (thumb 0 1/10) '(0 0 3 15))
-                  (equal? (thumb 1/2 1/100) '(0 50 3 6)))))))
+                  (equal? (thumb 0 10 1) '(0 0 3 15))
+                  (equal? (thumb 50 100 1) '(0 50 3 6)))))))
 
 (check "Genera's settings: its dropdown marks the current choice with *, \
         which its fonts have; shapes crisp, no glow and no tint on a screen \
@@ -1830,16 +1834,17 @@
                             key))]
                   [side (shown 18 64
                                (lambda ()
-                                 (ui-draw-scrollbar 0 0 18 64 '() 0 1/4)))]
+                                 (ui-draw-scrollbar 0 0 18 64 '() 0 4 1)))]
                   [across (shown 64 18
                                  (lambda ()
                                    (with-transpose
                                      (ui-draw-scrollbar 0 0 18 64 '(across)
-                                                        0 1/4))))]
+                                                        0 4 1))))]
                   [bordered (shown 18 64
                                    (lambda ()
                                      (stroke-box 0 0 18 64 'text)
-                                     (ui-draw-scrollbar 0 0 18 64 '() 0 1/4)))]
+                                     (ui-draw-scrollbar 0 0 18 64 '() 0 4
+                                                        1)))]
                   [cap "....##########...."]
                   [hollow "....#........#...."]
                   [box (append (list cap) (make-list 8 hollow) (list cap))]
@@ -1886,8 +1891,9 @@
                            (image 36 128 2
                                   (lambda ()
                                     (fill-box 0 0 18 64 'window-bg)
-                                    (ui-draw-scrollbar 0 0 18 64 '() start
-                                                       3/7)))
+                                    (ui-draw-scrollbar 0 0 18 64 '()
+                                                       (* start 210) 210
+                                                       90)))
                            (list (cons (color->pixel 'window-bg) #\.)))])
                 (for-all (lambda (i)
                            (let ([r (list-ref rows (* 2 i))])
@@ -1907,8 +1913,10 @@
            (let* ([areas (ui-text-box-areas 0 0 200 80 '(lines))]
                   [edit (cdr (assq 'edit areas))]
                   [bar (cdr (assq 'bar areas))]
-                  [thumb (cdr (assq 'thumb (apply ui-scrollbar-areas
-                                                  (append bar '(0 1)))))])
+                  [thumb (call-with-values
+                           (lambda ()
+                             (apply ui-scrollbar-areas (append bar '(0 1 1))))
+                           (lambda (tx ty tw th k0 kl) (list tx ty tw th)))])
              (printf "  ~s ~s\n" bar edit)
              ;; inside the border, 1 pixel wide
              (and (= (- (car thumb) 1) 3)

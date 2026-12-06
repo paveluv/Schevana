@@ -941,7 +941,7 @@
                    (let ([got #f])
                      (fluid-let ([pipeline-pick-refresh!
                                   (lambda (v g k) (set! got k))])
-                       ((ui-region-on r) (list 'press x y 'left 1)))
+                       (ui-on r (list 'press x y 'left 1)))
                      got))]
            [x-of (lambda (k)
                    (let loop ([x right])
@@ -960,7 +960,7 @@
            ;; the frame's tick as the press finds it: frames that come back
            ;; afterwards may show at a refresh this recent too
            [at-press (begin
-                       ((ui-region-on r) (list 'press x y 'left 1))
+                       (ui-on r (list 'press x y 'left 1))
                        (pipeline-frame-tick
                         (pipeline-river-frame-at
                          g (inspect-frame-refresh g i))))])
@@ -990,7 +990,7 @@
                         j))]
                [kj (and j (inspect-frame-refresh g j))]
                [xj (and kj (x-of kj))])
-          ((ui-region-on r) (list 'drag xj y 1))
+          (ui-on r (list 'drag xj y 1))
           (steps 2)
           (check "a drag moves through them"
                  (and xj (= (pipeline-view-tick v)

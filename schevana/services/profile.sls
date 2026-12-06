@@ -54,7 +54,9 @@
     profile-second-ref profile-tick-ns profile-tick-phase-ns profile-tick-ms
     profile-tick-phases profile-tick-late? profile-slow-ticks profile-subject-of
     profile-use-subject profile-use-phase profile-use-ms profile-use-bytes
-    profile-tick-uses profile-tick-node-bytes profile-total-bytes
+    profile-tick-uses profile-tick-kind-bytes profile-tick-subject-bytes
+    profile-ticks-subjects
+    profile-tick-node-bytes profile-total-bytes
     profile-tick-node-ns profile-tick-node-ms profile-second-node-ms
     profile-total-what profile-total-ms profile-total-calls profile-total-ticks
     profile-total-longest profile-total-parts profile-totals)
@@ -1238,6 +1240,103 @@
                                                              i)))
                                (fxvector-ref (profile-entries-bytes e) i))
                               acc))))))))
+
+  ;; Returns what tick seq's uses of one kind of subject allocated, read in
+  ;; place, with no use made, for a view that reads it at every frame: kind
+  ;; window, process, or surface (a surface's draw or tick); #f, the rest
+  ;; (the loop's own phases, the collector).
+  (define (profile-tick-kind-bytes seq kind)
+    (profile-tick-bytes-where seq kind #f))
+
+  ;; Returns what subject allocated in tick seq, read in place as
+  ;; profile-tick-kind-bytes reads it.
+  (define (profile-tick-subject-bytes seq subject)
+    (profile-tick-bytes-where seq #f subject))
+
+  ;; Returns the bytes of tick seq's uses of subject, or with subject #f of
+  ;; kind; 0 once the ring has reused their entries.
+  (define (profile-tick-bytes-where seq kind subject)
+    (let* ([e *profile-tick-uses*] [n (vector-length (vector-ref e 0))]
+           [at (profile-tick-ref seq 'start)]
+           [count (profile-tick-ref seq 'count)])
+      (if (fx< at (fx- *profile-tick-entries* n))
+          0
+          (let loop ([j 0] [sum 0])
+            (if (fx= j count)
+                sum
+                (let* ([i (fxmodulo (fx+ at j) n)]
+                       [key (vector-ref (vector-ref e 0) i)]
+                       [part (vector-ref (vector-ref e 1) i)])
+                  (loop (fx+ j 1)
+                        (if (if subject
+                                (profile-of-subject? key part subject)
+                                (eq? kind (profile-key-kind key part)))
+                            (fx+ sum (fxvector-ref (profile-entries-bytes e) i))
+                            sum))))))))
+
+  ;; Returns what each subject allocated and how often it was called over
+  ;; ticks (seqs), as ((subject bytes calls) ...) in no order, read in
+  ;; place: it makes its answer and a row for each key, and no use, for a
+  ;; view that asks for it again and again (profile-totals tells more).
+  (define (profile-ticks-subjects ticks)
+    (let ([e *profile-tick-uses*] [keys (make-eqv-hashtable)])
+      (for-each
+       (lambda (seq)
+         (let ([n (vector-length (vector-ref e 0))]
+               [at (profile-tick-ref seq 'start)]
+               [count (profile-tick-ref seq 'count)])
+           (unless (fx< at (fx- *profile-tick-entries* n))
+             (do ([j 0 (fx+ j 1)]) ((fx= j count))
+               (let* ([i (fxmodulo (fx+ at j) n)]
+                      [key (vector-ref (vector-ref e 0) i)]
+                      ;; a window's or a surface's sums, then a process's
+                      [k (if (eq? (vector-ref (vector-ref e 1) i) #t) 2 0)]
+                      [row (or (hashtable-ref keys key #f)
+                               (let ([row (make-fxvector 4 0)])
+                                 (hashtable-set! keys key row)
+                                 row))])
+                 (fxvector-set! row k
+                                (fx+ (fxvector-ref row k)
+                                     (fxvector-ref (profile-entries-bytes e)
+                                                   i)))
+                 (fxvector-set! row (fx+ k 1)
+                                (fx+ (fxvector-ref row (fx+ k 1))
+                                     (fxvector-ref (vector-ref e 4) i))))))))
+       ticks)
+      (let-values ([(ks rows) (hashtable-entries keys)])
+        (let each ([i 0] [acc '()])
+          (if (= i (vector-length ks))
+              acc
+              (let ([key (vector-ref ks i)] [row (vector-ref rows i)])
+                (each (+ i 1)
+                      (let* ([acc (if (or (fx> (fxvector-ref row 0) 0)
+                                          (fx> (fxvector-ref row 1) 0))
+                                      (cons (list (profile-subject key #f)
+                                                  (fxvector-ref row 0)
+                                                  (fxvector-ref row 1))
+                                            acc)
+                                      acc)])
+                        (if (or (fx> (fxvector-ref row 2) 0)
+                                (fx> (fxvector-ref row 3) 0))
+                            (cons (list (profile-subject key #t)
+                                        (fxvector-ref row 2)
+                                        (fxvector-ref row 3))
+                                  acc)
+                            acc)))))))))
+
+  ;; Returns the kind of a use's subject by its key and part: window,
+  ;; process, surface, or #f.
+  (define (profile-key-kind key part)
+    (cond [(fixnum? key) (if (eq? part #t) 'process 'window)]
+          [(and (not (eq? key 'gc)) (find-surface key)) 'surface]
+          [else #f]))
+
+  ;; Returns whether a use's key and part are subject's.
+  (define (profile-of-subject? key part subject)
+    (if (pair? subject)
+        (and (eqv? key (cdr subject))
+             (eq? (eq? part #t) (eq? (car subject) 'process)))
+        (eq? key subject)))
 
   ;; A tick's uses; a second's (of the last minute), or, with whole? true,
   ;; its subjects' (part and phase #f).

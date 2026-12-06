@@ -38,16 +38,19 @@
   ;; a wider strip that is easier to hit. SCROLL-BAR-DRAW
   ;; (mouse.lisp:961-978) keeps five pixels and scales both ends over the
   ;; rest, so that even a small part in view shows, with no least length.
-  (define (cadr-scrollbar-areas x y w h start size)
+  (define (cadr-scrollbar-areas x y w h off content view)
     (let* ([room (max 0 (- h 5))]
-           [top (floor (* room (clamp start 0 1)))]
-           [bottom (min h (ceiling (+ (min 5 h)
-                                      (* room (clamp (+ start size) 0 1)))))])
-      (list (list 'thumb x (+ y top) w (max 0 (- bottom top))))))
+           [top (div (* room (clamp off 0 content)) content)]
+           ;; the part's end, rounded up
+           [bottom (min h (+ (min 5 h)
+                             (- (div (- (* room (clamp (+ off view) 0 content)))
+                                     content))))])
+      (values x (+ y top) w (max 0 (- bottom top)) y h)))
 
-  (define (cadr-scrollbar x y w h flags start size)
-    (let ([t (cdr (assq 'thumb (ui-scrollbar-areas x y w h start size)))])
-      (fill-box x (cadr t) (min 3 w) (cadddr t) 'text)))
+  (define (cadr-scrollbar x y w h flags off content view)
+    (let-values ([(tx ty tw th k0 kl)
+                  (ui-scrollbar-areas x y w h off content view)])
+      (fill-box x ty (min 3 w) th 'text)))
 
   ;; The CADR had no slider either: this one is a 1-pixel rule with a solid
   ;; block the cursor's size at the value, the scroll bar's segment turned

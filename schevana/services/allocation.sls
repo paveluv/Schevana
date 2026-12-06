@@ -178,10 +178,11 @@
   ;; next one gets.
   (define (allocation-collection-count) *allocation-count*)
 
-  ;; Returns the young generation as the collector has it: bytes, what was
-  ;; allocated since the last collection logged, and limit, the growth at
-  ;; which Chez asks the collector for the next one, or #f while a request
-  ;; is held off.
+  ;; Returns the young generation as the collector has it, as two values,
+  ;; which allocate nothing, for a view that reads them at every frame:
+  ;; bytes, what was allocated since the last collection logged, and limit,
+  ;; the growth at which Chez asks the collector for the next one, or #f
+  ;; while a request is held off.
   (define (allocation-young)
     (let* ([n *allocation-count*]
            [since (if (> n 0)
@@ -192,8 +193,8 @@
                           (fx>= *allocation-collected-at* 0))
                      *allocation-trip*
                      (collect-trip-bytes))])
-      `((bytes . ,(max 0 (- (allocation-clock) since)))
-        (limit . ,(and (< trip (expt 2 40)) trip)))))
+      (values (max 0 (- (allocation-clock) since))
+              (and (< trip (expt 2 40)) trip))))
 
   ;; Returns the seqs of the collections kept, the newest first.
   (define (allocation-collections)

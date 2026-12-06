@@ -224,11 +224,14 @@
                   [bar (f '((column todo) bar))]
                   [card (f '(card 16))]
                   [right (+ (car col) (caddr col))]
-                  [thumb (cdr (assq 'thumb
-                                    (with-style 'cons
-                                      (lambda ()
-                                        (apply ui-scrollbar-areas
-                                               (append bar '(0 1/2)))))))]
+                  [thumb (with-style 'cons
+                           (lambda ()
+                             (call-with-values
+                               (lambda ()
+                                 (apply ui-scrollbar-areas
+                                        (append bar '(0 2 1))))
+                               (lambda (tx ty tw th k0 kl)
+                                 (list tx ty tw th)))))]
                   [r (list (- right (+ (car add) (caddr add)))
                            (- (cadr add) (- (cadr col)
                                             (with-style 'cons

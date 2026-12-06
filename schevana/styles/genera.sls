@@ -60,7 +60,8 @@
           (only (schevana kits ui) ui-draw-mark* ui-initials ui-calendar-areas
                 ui-dialog-areas ui-dialog-lines ui-tooltip-lines ui-draw-panel
                 ui-draw-dim ui-draw-table-row ui-tree-areas ui-table-cell-inset
-                ui-scrollbar-areas ui-chip-areas ui-small-glyph-size
+                ui-scrollbar-areas ui-scrollbar-thumb ui-chip-areas
+                ui-small-glyph-size
                 ui-text-box-top ui-control-height
                 ui-draw-focus ui-draw-glyph ui-glyph-size ui-busy-frame-ms
                 ui-italic-of ui-wrap-lines ui-fade ui-live-badge-mark
@@ -579,27 +580,22 @@
     (let* ([bw (min 10 w)] [off (min 4 (- w bw))]
            [by (round (+ y (/ off 2)))]
            [bh (max 0 (- (round (- (+ y h) (/ off 2))) by))])
-      (values (round (+ x off)) by bw bh (min bw (floor (/ bh 3))))))
+      (values (round (+ x off)) by bw bh (min bw (div bh 3)))))
 
-  (define (genera-scrollbar-areas x y w h start size)
+  ;; The thumb travels the track between the end boxes, which are what lies
+  ;; past it at either end.
+  (define (genera-scrollbar-areas x y w h off content view)
     (let*-values ([(bx by bw bh end) (genera-scrollbar-box x y w h)]
                   [(l) (- bh end end)]
-                  [(th) (min l (max 8 (* size l)))])
-      (list (list 'thumb bx
-                  (+ by end
-                     (if (< size 1) (* (- l th) (/ start (- 1 size))) 0))
-                  bw th)
-            (list 'track bx (+ by end) bw l)
-            (list 'up x y w (- (+ by end) y))
-            (list 'down x (- (+ by bh) end) w (- (+ y h) (- (+ by bh) end))))))
+                  [(ty th) (ui-scrollbar-thumb (+ by end) l 8 off content
+                                               view)])
+      (values bx ty bw th (+ by end) l)))
 
-  (define (genera-scrollbar x y w h flags start size)
+  (define (genera-scrollbar x y w h flags off content view)
     (let*-values ([(bx by bw bh end) (genera-scrollbar-box x y w h)]
-                  [(thumb) (cdr (assq 'thumb (ui-scrollbar-areas x y w h start
-                                                                 size)))]
+                  [(tx ty tw th k0 kl)
+                   (ui-scrollbar-areas x y w h off content view)]
                   [(elevator?) (not (memq 'unasked flags))]
-                  [(ty) (round (cadr thumb))]
-                  [(th) (- (round (+ (cadr thumb) (cadddr thumb))) ty)]
                   ;; a border along the view's edges shows
                   [(e) (min 1 (- bx x))])
       (fill-box (+ x e) (+ y e) (- w e e) (max 0 (- h e e)) 'window-bg)

@@ -648,8 +648,7 @@
           (ui-draw-scrollbar (if (eq? (theme 'scrollbar-side) 'left)
                                  x
                                  (+ x w (- bw)))
-                             rows-y bw (* count rh) '() (/ top n)
-                             (/ count n))))
+                             rows-y bw (* count rh) '() top n count)))
       (unless (string=? sig "")
         (let* ([lines (complete-doc-lines sig doc w k)]
                [sep-y (if above? (- rows-y 5) (+ rows-y (* count rh) 4))]

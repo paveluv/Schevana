@@ -4,12 +4,12 @@
 
 (library (schevana kits ui charts)
   (export
-    ui-bar-chart ui-bar-chart-areas* ui-bar-chart-bar ui-draw-bar-chart*
+    ui-bar-chart ui-bar-chart-plot* ui-bar-chart-bar ui-draw-bar-chart*
     ui-draw-flame-box* ui-flame ui-draw-treemap-box* ui-treemap
     ui-draw-source-surface* ui-draw-source-line* ui-source ui-stream-rows
     ui-stream-sent ui-stream-new ui-stream-restart! ui-stream-resend!
     ui-stream-release! ui-stream-send! ui-stream-lane* ui-stream-room
-    ui-stream-areas* ui-stream-count ui-stream-layout ui-draw-stream* ui-stream
+    ui-stream-plot* ui-stream-count ui-stream-layout ui-draw-stream* ui-stream
     ui-draw-sparkline ui-draw-sparkline* ui-draw-line-chart ui-draw-line-chart*
     ui-draw-legend ui-draw-legend* ui-legend-size ui-legend-size*)
   (import (chezscheme)
@@ -19,8 +19,9 @@
                 define-shader-layout draw-line draw-polyline draw-scale
                 draw-text fill-box fill-shader font-line-height
                 gpu-buffer-release! gpu-buffer-set! make-gpu-buffer point-in?
-                stipple stipple? stroke-box text-width theme window-hover)
-          (only (schevana kits text) text-widest text-fit)
+                stipple stipple? stroke-box text-width theme window-hover
+                with-halves with-translation)
+          (only (schevana kits text) text-fit)
           (schevana kits ui base))
 
   (library-layer kits)
@@ -144,18 +145,38 @@
                            top rules)
         hover)))
 
-  ;; A bar chart's pieces, as ((plot x y w h) (bar w)): the plot, right of
-  ;; the scale's labels and 4 clear of the top and right edges, on whole
-  ;; pixels, and the bars' width for n bars, in whole pixels, at least 1 and
-  ;; at most 6.
-  (define-part (ui-bar-chart-areas x y w h n rules)
-    (let* ([px (exact (ceiling (+ x 12 (text-widest (map cdr rules)
-                                                     'ui-small))))]
+  ;; A bar chart's pieces for n bars, its scale's labels widest wide, as
+  ;; (values px py pw ph bar): the plot, right of the labels and 4 clear of
+  ;; the top and right edges, on whole pixels, and the bars' width, in whole
+  ;; pixels, at least 1 and at most 6. They are values, not a list, so that
+  ;; a chart drawn again allocates nothing for them.
+  (define-part (ui-bar-chart-plot x y w h n widest)
+    (let* ([px (exact (ceiling (+ x 12 widest)))]
            [py (exact (ceiling (+ y 4)))]
            [pw (max 0 (exact (floor (- (+ x w) 4 px))))]
            [ph (max 0 (exact (floor (- (+ y h) py))))])
-      (list (list 'plot px py pw ph)
-            (list 'bar (max 1 (min 6 (quotient pw (max n 1))))))))
+      (values px py pw ph (max 1 (min 6 (quotient pw (max n 1)))))))
+
+  ;; Returns a bar chart's pieces as ((plot x y w h) (bar w)), for n bars
+  ;; and its rules (ui-bar-chart-plot).
+  (define (ui-bar-chart-areas x y w h n rules)
+    (let-values ([(px py pw ph bar)
+                  (ui-bar-chart-plot x y w h n
+                                     (ui-chart-scale-width rules '()))])
+      (list (list 'plot px py pw ph) (list 'bar bar))))
+
+  ;; Returns how wide the labels in a chart's scale are: rules' ((value .
+  ;; label) ...) and strips' ((label color ...) ...; a label may be #f), in
+  ;; 'ui-small, 0 for none.
+  (define (ui-chart-scale-width rules strips)
+    (let loop ([rs rules] [ss strips] [most 0])
+      (cond [(pair? rs)
+             (loop (cdr rs) ss (max most (text-width (cdar rs) 'ui-small)))]
+            [(pair? ss)
+             (loop rs (cdr ss) (if (caar ss)
+                                   (max most (text-width (caar ss) 'ui-small))
+                                   most))]
+            [else most])))
 
   ;; Returns bar i of n by the areas, as (values x w): the newest is at the
   ;; plot's right, and a bar left of the plot does not fit.
@@ -213,26 +234,27 @@
                               rs)))
                 (append '(chart-mark) (reverse colors)
                         '(chart-share chart-flag)))
-      (ui-draw-bar-chart-rules x areas top rules)))
+      (ui-draw-bar-chart-rules x px py pw ph top rules)))
 
-  ;; Draws a chart's reference lines over its bars, and their labels in its
-  ;; scale. A rule at #f only widens the labels' room, so that charts
-  ;; stacked one over another can line their bars up.
-  (define (ui-draw-bar-chart-rules x areas top rules)
-    (let* ([plot (cdr (assq 'plot areas))] [px (car plot)] [pw (caddr plot)]
-           [ph (cadddr plot)] [bottom (+ (cadr plot) ph)])
-      (for-each (lambda (r)
-                  (let ([ly (+ (- bottom (if (> top 0)
-                                             (div (* ph (min (car r) top)) top)
-                                             0))
-                               0.5)])
-                    (draw-line px ly (+ px pw) ly 'chart-rule)
-                    (draw-text (+ x 6)
-                               (ui-text-y (- ly (/ (font-line-height 'ui-small)
-                                                   2))
-                                          'ui-small)
-                               (cdr r) 'text-faint 'ui-small)))
-                (filter car rules))))
+  ;; Draws a chart's reference lines over its bars, the plot px py pw ph,
+  ;; and their labels in its scale. A rule at #f only widens the labels'
+  ;; room, so that charts stacked one over another can line their bars up.
+  ;; A line lies along the middle of a row of pixels, half a pixel down
+  ;; (with-halves), with its label centered on it.
+  (define (ui-draw-bar-chart-rules x px py pw ph top rules)
+    (let ([bottom (+ py ph)] [lh (font-line-height 'ui-small)])
+      (let each ([rs rules])
+        (when (pair? rs)
+          (when (caar rs)
+            (let ([ly (- bottom (if (> top 0)
+                                    (div (* ph (min (caar rs) top)) top)
+                                    0))])
+              (with-halves (0 1)
+                (draw-line px ly (+ px pw) ly 'chart-rule))
+              (ui-with-centered (lx ty) ((+ x 6) ly 0 1 0 lh)
+                (draw-text lx (ui-text-y ty 'ui-small) (cdar rs) 'text-faint
+                           'ui-small))))
+          (each (cdr rs))))))
 
   ;;; ------------------------------------------------------------------
   ;;; flames: where a total goes, level by level. A tree is drawn as boxes
@@ -276,10 +298,11 @@
   ;; (ui-node-id), its tooltip only when it shows, and one handler
   ;; serves every box, so that a tree drawn again allocates nothing here.
   (define (ui-flame ui id x y w h tree label value children . opts)
-    (define (opt name) (let ([o (memq name opts)]) (and o (cadr o))))
-    (let* ([tip (opt 'tip)] [on-pick (opt 'on-pick)]
-           [selected (opt 'selected)] [key (or (opt 'key) label)]
-           [rh (ui-flame-row-height)] [under #f]
+    (let* ([tip (plist-ref opts 'tip #f)]
+           [selected (plist-ref opts 'selected #f)]
+           [key (or (plist-ref opts 'key #f) label)]
+           [rh (ui-flame-row-height)]
+           [pick (ui-node-pick ui id (plist-ref opts 'on-pick #f))]
            [way-id (ui-id ui id 'way)]
            ;; the root shown, and the keys that still lead somewhere
            [way (let walk ([node tree] [keys (ui-memo ui way-id '())]
@@ -291,30 +314,17 @@
                     (if next
                         (walk next (cdr keys) (cons (car keys) taken))
                         (cons node (reverse taken)))))]
-           [root (car way)] [keys (cdr way)]
-           ;; a left press on a box makes it the root shown, and one on the
-           ;; root shown goes back out a level
-           [on (lambda (ev)
-                 (and (eq? (car ev) 'press) (eq? (list-ref ev 3) 'left)
-                      (let ([r (ui-region-at ui (cadr ev) (caddr ev))])
-                        (and r
-                             (let ([node (ui-region-item r)]
-                                   [path (caddr (ui-region-id r))])
-                               (when on-pick (on-pick node))
-                               (ui-memo! ui way-id
-                                         (if (and (pair? path)
-                                                  (equal? path keys))
-                                             (reverse (cdr (reverse path)))
-                                             path))
-                               #t)))))])
+           [root (car way)] [keys (cdr way)])
       (ui-memo! ui way-id keys)
+      (vector-set! pick 1 keys)
+      (vector-set! pick 2 #f)
       (let draw ([node root] [depth 0] [bx x] [bw w]
                  [bid (ui-node-id ui id root #f keys)])
         (when (and (>= bw 2) (<= (* (+ depth 1) rh) h))
           (let* ([by (+ y (* depth rh))]
                  [hover? (ui-hover? ui bx by bw rh)]
                  [selected? (eq? node selected)])
-            (when hover? (set! under node))
+            (when hover? (vector-set! pick 2 node))
             (ui-draw-flame-box bx by bw rh
                                (cond [(and hover? selected?) '(hover selected)]
                                      [hover? '(hover)]
@@ -322,7 +332,7 @@
                                      [else '()])
                                (label node) depth)
             (ui-region-item-set!
-             (ui-region!* ui bid bx by bw rh on 'keep tip #f #f '() #f)
+             (ui-region!* ui bid bx by bw rh ui-node-on 'keep tip #f #f '() #f)
              node)
             (let ([total (value node)])
               (when (> total 0)
@@ -335,7 +345,34 @@
                             (ui-node-id ui id (car cs) bid
                                              (key (car cs))))
                       (each (cdr cs) (+ sum v))))))))))
-      under))
+      (vector-ref pick 2)))
+
+  ;; What a flame's or a treemap's boxes' handler reads, made once for it
+  ;; and kept in its ui: #(on-pick keys under), the keys of the root shown,
+  ;; and the node under the pointer as the draw finds it.
+  (define (ui-node-pick ui id on-pick)
+    (let* ([key (ui-id ui id 'pick)]
+           [v (or (ui-memo ui key #f)
+                  (let ([v (make-vector 3 #f)]) (ui-memo! ui key v) v))])
+      (vector-set! v 0 on-pick)
+      v))
+
+  ;; A box's handler, made once: a left press on a box makes it the root
+  ;; shown, and one on the root shown goes back out a level. The box's
+  ;; node is its region's item, and its path its id's last.
+  (define (ui-node-on ev r)
+    (and (eq? (car ev) 'press) (eq? (list-ref ev 3) 'left)
+         (let* ([ui (ui-region-ui r)] [id (car (ui-region-id r))]
+                [v (ui-memo ui (ui-id ui id 'pick) #f)]
+                [node (ui-region-item r)]
+                [path (caddr (ui-region-id r))]
+                [keys (vector-ref v 1)])
+           (when (vector-ref v 0) ((vector-ref v 0) node))
+           (ui-memo! ui (ui-id ui id 'way)
+                     (if (and (pair? path) (equal? path keys))
+                         (reverse (cdr (reverse path)))
+                         path))
+           #t)))
 
   ;; Returns how far into a box bw wide the part sum of total ends, in
   ;; whole pixels: with whole numbers, no fraction is made.
@@ -439,10 +476,11 @@
   ;; it shows, and one handler serves every box; a node's children are
   ;; laid out again only when the node or its box changes.
   (define (ui-treemap ui id x y w h tree label value children . opts)
-    (define (opt name) (let ([o (memq name opts)]) (and o (cadr o))))
-    (let* ([tip (opt 'tip)] [on-pick (opt 'on-pick)]
-           [selected (opt 'selected)] [key (or (opt 'key) label)]
-           [hh (ui-treemap-header-height)] [under #f]
+    (let* ([tip (plist-ref opts 'tip #f)]
+           [selected (plist-ref opts 'selected #f)]
+           [key (or (plist-ref opts 'key #f) label)]
+           [hh (ui-treemap-header-height)]
+           [pick (ui-node-pick ui id (plist-ref opts 'on-pick #f))]
            [way-id (ui-id ui id 'way)]
            [layouts-id (ui-id ui id 'layouts)]
            [layouts (or (ui-memo ui layouts-id #f)
@@ -458,22 +496,7 @@
                     (if next
                         (walk next (cdr keys) (cons (car keys) taken))
                         (cons node (reverse taken)))))]
-           [root (car way)] [keys (cdr way)]
-           ;; a press on a box makes it the root shown, and one on the
-           ;; strip of the root shown goes back out a level
-           [on (lambda (ev)
-                 (and (eq? (car ev) 'press) (eq? (list-ref ev 3) 'left)
-                      (let ([r (ui-region-at ui (cadr ev) (caddr ev))])
-                        (and r
-                             (let ([node (ui-region-item r)]
-                                   [path (caddr (ui-region-id r))])
-                               (when on-pick (on-pick node))
-                               (ui-memo! ui way-id
-                                         (if (and (pair? path)
-                                                  (equal? path keys))
-                                             (reverse (cdr (reverse path)))
-                                             path))
-                               #t)))))])
+           [root (car way)] [keys (cdr way)])
       ;; the boxes of node's children in bx by bw bh, the largest first, as
       ;; ((child x y w h) ...) in whole pixels, those under two left out:
       ;; laid out the first time, and kept for node while its box stays
@@ -505,11 +528,11 @@
                                    (and (not (ui-hover? ui (car b) (cadr b)
                                                         (caddr b) (cadddr b)))
                                         (none (cdr bs)))))))])
-          (when over? (set! under node))
+          (when over? (vector-set! pick 2 node))
           (ui-draw-treemap-box bx by bw bh (flags over? node) (label node)
                                depth)
           (ui-region-item-set!
-           (ui-region!* ui bid bx by bw bh on 'keep tip #f #f '() #f)
+           (ui-region!* ui bid bx by bw bh ui-node-on 'keep tip #f #f '() #f)
            node)
           (let each ([bs inside])
             (unless (null? bs)
@@ -519,13 +542,15 @@
                       (ui-node-id ui id (car b) bid (key (car b))))
                 (each (cdr bs)))))))
       (ui-memo! ui way-id keys)
+      (vector-set! pick 1 keys)
+      (vector-set! pick 2 #f)
       ;; the root shown: a strip whose press goes back out
       (let ([over? (ui-hover? ui x y w hh)]
             [rid (ui-node-id ui id root #f keys)])
-        (when over? (set! under root))
+        (when over? (vector-set! pick 2 root))
         (ui-draw-treemap-box x y w hh (flags over? root) (label root) 0)
         (ui-region-item-set!
-         (ui-region!* ui rid x y w hh on 'keep tip #f #f '() #f)
+         (ui-region!* ui rid x y w hh ui-node-on 'keep tip #f #f '() #f)
          root)
         (let each ([bs (lay root x (+ y hh 2) w (- h hh 2))])
           (unless (null? bs)
@@ -533,7 +558,7 @@
               (draw (car b) 1 (cadr b) (caddr b) (cadddr b) (car (cddddr b))
                     (ui-node-id ui id (car b) rid (key (car b))))
               (each (cdr bs))))))
-      under))
+      (vector-ref pick 2)))
 
   ;; Returns the boxes of node's children in bx by bw bh, the largest
   ;; first, as ((child x y w h) ...) in whole pixels, those under two left
@@ -636,19 +661,29 @@
 
   ;; The record has a name of its own, since ui-stream names the widget.
   (define-record-type (ui-stream-record make-ui-stream ui-stream?)
-    (nongenerative schevana-ui-stream)
+    (nongenerative schevana-ui-stream-2)
     (fields (immutable rows ui-stream-rows)
             (immutable columns ui-stream-columns)
             (immutable strips ui-stream-strips)
             ;; the rows, made when first sent
             (mutable buffer ui-stream-buffer ui-stream-buffer-set!)
-            ;; what the paint colors them with
+            ;; what the paint colors them with, and after the colors the
+            ;; newest moment's row and how many moments show
             (mutable palette ui-stream-palette ui-stream-palette-set!)
             ;; the newest moment the rows have
-            (mutable sent ui-stream-sent ui-stream-sent-set!)))
+            (mutable sent ui-stream-sent ui-stream-sent-set!)
+            ;; the paint's sizes in device pixels, by what they were made
+            ;; from: #(scale pw ph bw lane-h lane-gap room w h bar gap cell
+            ;; lanes-h lanes-gap room-px), or #f
+            (mutable sizes ui-stream-sizes ui-stream-sizes-set!)))
 
   (define (ui-stream-new rows columns strips)
-    (make-ui-stream rows columns strips #f #f -1))
+    (make-ui-stream rows columns strips #f #f -1 #f))
+
+  ;; Where the palette keeps the newest moment's row, and next to it how
+  ;; many moments show: after the colors.
+  (define (ui-stream-info-at s)
+    (ui-stream-color-at s (+ (ui-stream-columns s) (ui-stream-colors s))))
 
   ;; The largest a column's number can be, since the paint adds up a row in
   ;; 32 bits.
@@ -687,17 +722,16 @@
       (ui-stream-buffer-set! s (make-gpu-buffer (* (ui-stream-rows s)
                                                    (ui-stream-words s))))
       (ui-stream-palette-set! s (make-gpu-buffer
-                                 (ui-stream-color-at
-                                  s (+ (ui-stream-columns s)
-                                       (ui-stream-colors s))))))
+                                 (+ 2 (ui-stream-info-at s)))))
     (when (< newest (ui-stream-sent s)) (ui-stream-sent-set! s -1))
     (let ([rows (ui-stream-rows s)] [words (ui-stream-words s)]
           [columns (ui-stream-columns s)] [buffer (ui-stream-buffer s)]
-          ;; What each strip's words start from, among the strips' colors.
-          [bases (let loop ([ss (ui-stream-strips s)] [at 0])
-                   (if (null? ss)
-                       '()
-                       (cons at (loop (cdr ss) (+ at (length (cdar ss)))))))])
+          ;; What strip k's words start from, among the strips' colors.
+          [base (lambda (k)
+                  (let loop ([ss (ui-stream-strips s)] [k k] [at 0])
+                    (if (= k 0)
+                        at
+                        (loop (cdr ss) (- k 1) (+ at (length (cdar ss)))))))])
       (do ([seq (max (+ (ui-stream-sent s) 1) (- newest rows -1) oldest)
                 (+ seq 1)])
           ((> seq newest) (ui-stream-sent-set! s newest))
@@ -708,7 +742,7 @@
                buffer (+ at j)
                (cond [(< j columns) (max 0 (min ui-stream-most v))]
                      [(eqv? v 0) 0]
-                     [else (+ v (list-ref bases (- j columns)))]))))))))
+                     [else (+ v (base (- j columns)))]))))))))
 
   ;; The palette is what the bars are drawn in: the stack, from the bottom
   ;; up, as its columns' numbers, with room for every column; then the
@@ -754,6 +788,25 @@
                                      0 (string->list row))))
                   rows (iota (length rows))))))
 
+  ;; Returns the stream's paint's sizes in device pixels at scale (see
+  ;; ui-stream-sizes), made again only when what they come from changes, so
+  ;; that a stream drawn again makes no flonum.
+  (define (ui-stream-sizes! s scale pw ph bw lane-h lane-gap room)
+    (let ([z (ui-stream-sizes s)])
+      (if (and z (fl= (vector-ref z 0) scale) (eqv? (vector-ref z 1) pw)
+               (eqv? (vector-ref z 2) ph) (eqv? (vector-ref z 3) bw)
+               (eqv? (vector-ref z 4) lane-h) (eqv? (vector-ref z 5) lane-gap)
+               (eqv? (vector-ref z 6) room))
+          z
+          (let ([px (lambda (v) (exact (round (* scale v))))])
+            (let ([z (vector scale pw ph bw lane-h lane-gap room (px pw) (px ph)
+                             (inexact (* scale bw))
+                             (if (>= bw 3) (inexact scale) 0.0)
+                             (inexact scale) (px lane-h) (px lane-gap)
+                             (px room))])
+              (ui-stream-sizes-set! s z)
+              z)))))
+
   ;; From the right, one bar per moment; up each bar, its columns as the
   ;; palette stacks them; over the bars, the strips. A stipple's cells are
   ;; logical pixels, counted from the box's corner.
@@ -764,8 +817,8 @@
      [columns fixnum]      ; the numbers a row starts with
      [rows fixnum]         ; the ring's rows
      [row-words fixnum]
-     [newest fixnum]       ; the moment of the bar at the right
-     [shown fixnum]        ; how many moments there are to show
+     [info fixnum]         ; where the palette keeps the newest moment's
+                           ; row and how many moments show
      [w fixnum]
      [h fixnum]
      [top fixnum]          ; the number the bars' top stands for
@@ -776,7 +829,9 @@
      [strip-gap fixnum]
      [bars-at fixnum]      ; where the bars' room starts, under the strips
      [cell flonum])        ; a stipple's cell, in device pixels
-    (let* ([d (fl- (fl- (fixnum->flonum w) 0.5) (fixnum->flonum x))]
+    (let* ([newest (fx-ref palette info)]
+           [shown (fx-ref palette (fx+ info 1))]
+           [d (fl- (fl- (fixnum->flonum w) 0.5) (fixnum->flonum x))]
            [col (flonum->fixnum (flfloor (fl/ d bar)))]
            [within (fl- d (fl* (fixnum->flonum col) bar))]
            [row (fx* (fxmod (fx- newest col) rows) row-words)]
@@ -844,34 +899,51 @@
              (quotient (font-line-height 'ui-small) 2)
              0))))
 
-  ;; A stream's pieces, as ((plot x y w h) (bar w) (bars x y w h) (lane h
-  ;; gap)): a bar chart's, with room left for the strips' labels too, and the
-  ;; bars' part of the plot, under the strips.
-  (define-part (ui-stream-areas s x y w h n rules)
-    (let*-values
-        ([(strips) (ui-stream-strips s)]
-         [(lane-h lane-gap) (ui-stream-lane strips)]
-         [(areas) (ui-bar-chart-areas
-                   x y w h n
-                   (append rules
-                           (map (lambda (strip) (cons 0 (car strip)))
-                                (filter car strips))))]
-         [(plot) (cdr (assq 'plot areas))]
-         [(room) (ui-stream-room strips)])
-      (append areas
-              (list (list 'bars (car plot) (+ (cadr plot) room) (caddr plot)
-                          (max 0 (- (cadddr plot) room)))
-                    (list 'lane lane-h lane-gap)))))
+  ;; A stream's pieces for n moments, as (values px py pw ph bar room): a
+  ;; bar chart's (ui-bar-chart-plot), with room left for the strips' labels
+  ;; too, and how far under the plot's top the bars start, under the
+  ;; strips.
+  (define-part (ui-stream-plot s x y w h n rules)
+    (let ([strips (ui-stream-strips s)])
+      (let-values ([(px py pw ph bar)
+                    (ui-bar-chart-plot x y w h n
+                                       (ui-chart-scale-width rules strips))])
+        (values px py pw ph bar (ui-stream-room strips)))))
+
+  ;; (ui-fill! list v ...) sets the list's first elements to v ...
+  (define-syntax ui-fill!
+    (syntax-rules ()
+      [(_ l) (void)]
+      [(_ l v more ...)
+       (let ([p l]) (set-car! p v) (ui-fill! (cdr p) more ...))]))
+
+  ;; Returns a stream's pieces, as ((plot x y w h) (bar w) (bars x y w h)
+  ;; (lane h gap)), the bars being the plot's part under the strips: areas
+  ;; filled again, when it is such a list, so that a stream drawn again
+  ;; makes none.
+  (define (ui-stream-areas! areas s x y w h n rules)
+    (let-values ([(px py pw ph bar room) (ui-stream-plot s x y w h n rules)]
+                 [(lane-h lane-gap) (ui-stream-lane (ui-stream-strips s))])
+      (let ([areas (or areas
+                       (list (list 'plot 0 0 0 0) (list 'bar 0)
+                             (list 'bars 0 0 0 0) (list 'lane 0 0)))])
+        (ui-fill! (cdar areas) px py pw ph)
+        (ui-fill! (cdadr areas) bar)
+        (ui-fill! (cdaddr areas) px (+ py room) pw (max 0 (- ph room)))
+        (ui-fill! (cdr (cadddr areas)) lane-h lane-gap)
+        areas)))
+
+  (define (ui-stream-areas s x y w h n rules)
+    (ui-stream-areas! #f s x y w h n rules))
 
   ;; Returns how many moments there are to show: as many bars bar wide as
   ;; fit, or, with no bar, as many as the rows hold.
   (define (ui-stream-count s x y w h newest oldest rules bar)
     (if newest
         (max 0 (min (if bar
-                        (quotient (cadddr (assq 'plot
-                                                (ui-stream-areas s x y w h 1
-                                                                       rules)))
-                                  bar)
+                        (let-values ([(px py pw ph b room)
+                                      (ui-stream-plot s x y w h 1 rules)])
+                          (quotient pw bar))
                         (ui-stream-rows s))
                     (+ 1 (- newest oldest))))
         0))
@@ -881,18 +953,23 @@
   ;; are whole device pixels, so that all are as wide, and the oldest
   ;; moments that do not fit are left out.
   (define (ui-stream-layout s x y w h newest oldest rules bar fit?)
+    (ui-stream-layout! #f s x y w h newest oldest rules bar fit?))
+
+  ;; ui-stream-layout, its areas filled into areas (ui-stream-areas!).
+  (define (ui-stream-layout! areas s x y w h newest oldest rules bar fit?)
     (let* ([count (ui-stream-count s x y w h newest oldest rules
                                    (and (not fit?) bar))]
-           [areas (ui-stream-areas s x y w h count rules)]
+           [areas (ui-stream-areas! areas s x y w h count rules)]
            [room (cadddr (assq 'plot areas))])
       (cond
         [(eq? fit? 'whole)
          (let* ([scale (draw-scale)]
                 [pixels (exact (floor (* scale room)))]
                 [px (max 1 (exact (ceiling (/ pixels (max count 1)))))])
-           (values (min count (quotient pixels px))
-                   (cons (list 'bar (/ px scale)) areas)))]
-        [fit? (values count (cons (list 'bar (/ room (max count 1))) areas))]
+           (ui-fill! (cdadr areas) (/ px scale))
+           (values (min count (quotient pixels px)) areas))]
+        [fit? (ui-fill! (cdadr areas) (/ room (max count 1)))
+              (values count areas)]
         [else (values count areas)])))
 
   ;; Returns the moment at x, or the nearest of those shown when x is off
@@ -919,44 +996,53 @@
          [(columns) (ui-stream-columns s)])
       (ui-draw-surface x y w h '(well))
       (when newest
-        (for-each (lambda (seq)
-                    (let-values ([(bx bx-w)
-                                  (ui-bar-chart-bar areas count
-                                                    (- count 1
-                                                       (- newest seq)))])
-                      (when (>= bx px)
-                        (fill-box bx py bx-w ph 'chart-mark))))
-                  marked))
+        (let each ([ms marked])
+          (when (pair? ms)
+            (let-values ([(bx bx-w)
+                          (ui-bar-chart-bar areas count
+                                            (- count 1 (- newest (car ms))))])
+              (when (>= bx px)
+                (fill-box bx py bx-w ph 'chart-mark)))
+            (each (cdr ms)))))
       (when (and newest (ui-stream-buffer s))
         (let ([palette (ui-stream-palette s)] [scale (draw-scale)])
-          (for-each (lambda (entry k)
-                      (gpu-buffer-set! palette k (car entry))
-                      (ui-stream-color! s k (cdr entry)))
-                    stack (iota (length stack)))
-          (for-each (lambda (color i) (ui-stream-color! s (+ columns i) color))
-                    (apply append (map cdr strips))
-                    (iota (ui-stream-colors s)))
-          (fill-shader px py pw ph ui-stream-bars
-                       (ui-stream-buffer s) palette (length stack) columns
-                       (ui-stream-rows s) (ui-stream-words s)
-                       (modulo newest (ui-stream-rows s)) count
-                       (exact (round (* scale pw))) (exact (round (* scale ph)))
-                       top
-                       (inexact (* scale bw)) (if (>= bw 3) (inexact scale) 0.0)
-                       (length strips)
-                       (exact (round (* scale lane-h)))
-                       (exact (round (* scale lane-gap)))
-                       (exact (round (* scale (ui-stream-room strips))))
-                       (inexact scale))))
+          (let each ([es stack] [k 0])
+            (when (pair? es)
+              (gpu-buffer-set! palette k (caar es))
+              (ui-stream-color! s k (cdar es))
+              (each (cdr es) (+ k 1))))
+          ;; the strips' colors, one after another
+          (let each ([ss strips] [cs '()] [i columns])
+            (cond [(pair? cs)
+                   (ui-stream-color! s i (car cs))
+                   (each ss (cdr cs) (+ i 1))]
+                  [(pair? ss) (each (cdr ss) (cdar ss) i)]))
+          ;; what changes at each tick goes into the palette, so that the
+          ;; paint's call stays the same
+          (gpu-buffer-set! palette (ui-stream-info-at s)
+                           (modulo newest (ui-stream-rows s)))
+          (gpu-buffer-set! palette (+ 1 (ui-stream-info-at s)) count)
+          (let ([z (ui-stream-sizes! s scale pw ph bw lane-h lane-gap
+                                     (ui-stream-room strips))])
+            (fill-shader px py pw ph ui-stream-bars
+                         (ui-stream-buffer s) palette (length stack) columns
+                         (ui-stream-rows s) (ui-stream-words s)
+                         (ui-stream-info-at s)
+                         (vector-ref z 7) (vector-ref z 8) top
+                         (vector-ref z 9) (vector-ref z 10)
+                         (length strips)
+                         (vector-ref z 12) (vector-ref z 13) (vector-ref z 14)
+                         (vector-ref z 11)))))
       (when over (over areas count))
-      (ui-draw-bar-chart-rules x (list (cons 'plot (cdr (assq 'bars areas))))
-                               top rules)
-      (fold-left (lambda (ly strip)
-                   (when (car strip)
-                     (draw-text (+ x 6) (ui-text-y ly 'ui-small) (car strip)
-                                'text-faint 'ui-small))
-                   (+ ly lane-h))
-                 py strips)))
+      (let ([bars (cdr (assq 'bars areas))])
+        (ui-draw-bar-chart-rules x (car bars) (cadr bars) (caddr bars)
+                                 (cadddr bars) top rules))
+      (let each ([ss strips] [ly py])
+        (when (pair? ss)
+          (when (caar ss)
+            (draw-text (+ x 6) (ui-text-y ly 'ui-small) (caar ss) 'text-faint
+                       'ui-small))
+          (each (cdr ss) (+ ly lane-h))))))
 
   ;; stack: from the bottom up, (column . color), with the color #f for a
   ;; clear entry that lifts the rest; bar: a bar's least width. opts: 'tip
@@ -967,45 +1053,78 @@
   ;; width, ignoring bar, or 'whole to show as many as fit as bars of whole
   ;; pixels (ui-stream-layout). A bar under the pointer is marked too.
   ;; Returns the moment under the pointer, or #f.
+  ;; A stream keeps its region's id, its areas (ui-stream-areas!) and what
+  ;; its handlers read from one draw to the next, in a vector that is its
+  ;; region's item: #((id) areas on-pick newest count tip hover). So a draw
+  ;; makes none of them, and its handlers are made once. Its tooltip is
+  ;; asked of tip only once it shows, for the moment under the pointer.
   (define (ui-stream ui id s x y w h newest oldest top rules stack bar . opts)
-    (let-values ([(count areas)
-                  (ui-stream-layout s x y w h newest oldest rules bar
-                                    (plist-ref opts 'fit #f))])
-      (let* ([plot (cdr (assq 'plot areas))]
-             [under (ui-bar-chart-under ui areas count)]
-             [hover (and newest under (< under count)
-                         (+ newest (- under count -1)))]
-             [tip-of (plist-ref opts 'tip #f)]
-             [on-pick (plist-ref opts 'on-pick #f)]
-             [pick! (lambda (at)
-                      (and on-pick newest (> count 0)
-                           (begin
-                             (on-pick (ui-stream-seq-at areas at newest count))
-                             #t)))])
-        (ui-region! ui (list id) (car plot) (cadr plot) (caddr plot)
-                    (cadddr plot)
-          'doc (plist-ref opts 'doc '((L . "Select")))
-          'follow (and newest (> count 0)
-                       (lambda (mx my)
-                         (ui-stream-seq-at areas mx newest count)))
-          'tip (and hover tip-of (tip-of hover))
-          'on (lambda (ev)
-                (case (car ev)
-                  [(press) (and (eq? (list-ref ev 3) 'left) (pick! (cadr ev)))]
-                  [(drag) (pick! (cadr ev))]
-                  [else #f])))
-        (let-values ([(lane-h lane-gap) (ui-stream-lane (ui-stream-strips s))])
-          (for-each (lambda (tip i)
-                      (ui-region! ui (list id 'strip i)
-                                  x (+ (cadr plot) (* i lane-h))
-                                  (- (car plot) x) lane-h 'tip tip))
-                    (plist-ref opts 'strip-tips '())
-                    (iota (length (plist-ref opts 'strip-tips '())))))
-        (ui-draw-stream x y w h '() s areas count newest top rules stack
-                        (append (if hover (list hover) '())
-                                (plist-ref opts 'marked '()))
-                        (plist-ref opts 'over #f))
-        hover)))
+    (let* ([key (ui-id ui id 'areas)]
+           [kept (ui-memo ui key #f)])
+      (let-values ([(count areas)
+                    (ui-stream-layout! (and kept (vector-ref kept 1)) s x y w h
+                                       newest oldest rules bar
+                                       (plist-ref opts 'fit #f))])
+        (let* ([kept (or kept
+                         (let ([k (make-vector 7 #f)])
+                           (vector-set! k 0 (list id))
+                           (ui-memo! ui key k)
+                           k))]
+               [plot (cdar areas)]
+               [under (ui-bar-chart-under ui areas count)]
+               [hover (and newest under (< under count)
+                           (+ newest (- under count -1)))]
+               [tip-of (plist-ref opts 'tip #f)]
+               [r (ui-region!* ui (vector-ref kept 0) (car plot) (cadr plot)
+                               (caddr plot) (cadddr plot) ui-stream-on #f
+                               (and hover tip-of ui-stream-tip) #f #f
+                               (plist-ref opts 'doc '((L . "Select")))
+                               (and newest (> count 0) ui-stream-follow))])
+          (vector-set! kept 1 areas)
+          (vector-set! kept 2 (plist-ref opts 'on-pick #f))
+          (vector-set! kept 3 newest)
+          (vector-set! kept 4 count)
+          (vector-set! kept 5 tip-of)
+          (vector-set! kept 6 hover)
+          (ui-region-item-set! r kept)
+          (let-values ([(lane-h lane-gap)
+                        (ui-stream-lane (ui-stream-strips s))])
+            (let each ([tips (plist-ref opts 'strip-tips '())] [i 0])
+              (when (pair? tips)
+                (ui-region!* ui (ui-id ui id 'strip i) x
+                             (+ (cadr plot) (* i lane-h)) (- (car plot) x)
+                             lane-h #f #f (car tips) #f #f '() #f)
+                (each (cdr tips) (+ i 1)))))
+          (ui-draw-stream x y w h '() s areas count newest top rules stack
+                          (let ([marked (plist-ref opts 'marked '())])
+                            (if hover (cons hover marked) marked))
+                          (plist-ref opts 'over #f))
+          hover))))
+
+  ;; A stream's handler, follow and tooltip, made once: they read its
+  ;; region's item.
+  (define (ui-stream-on ev r)
+    (let ([k (ui-region-item r)])
+      (ui-stream-event ev (vector-ref k 2) (vector-ref k 1) (vector-ref k 3)
+                       (vector-ref k 4))))
+  (define (ui-stream-follow mx my r)
+    (let ([k (ui-region-item r)])
+      (ui-stream-seq-at (vector-ref k 1) mx (vector-ref k 3) (vector-ref k 4))))
+  (define (ui-stream-tip k)
+    (let ([tip-of (vector-ref k 5)] [hover (vector-ref k 6)])
+      (and tip-of hover (tip-of hover))))
+
+  ;; What a stream does with an event: a left press, and a drag on from it,
+  ;; picks the moment under the pointer.
+  (define (ui-stream-event ev on-pick areas newest count)
+    (and on-pick newest (> count 0)
+         (case (car ev)
+           [(press drag)
+            (and (or (eq? (car ev) 'drag) (eq? (list-ref ev 3) 'left))
+                 (begin
+                   (on-pick (ui-stream-seq-at areas (cadr ev) newest count))
+                   #t))]
+           [else #f])))
 
   ;; Returns values, oldest first, as points ((x . y) ...) across x y w h,
   ;; scaled so that top reaches the box's top (1 pixel clear of the top and
@@ -1022,8 +1141,26 @@
   ;; selected (its row is selected), in chart-share.
   (define-part (ui-draw-sparkline x y w h flags values)
     (when (> (length values) 1)
-      (draw-polyline (ui-chart-points x y w h values (apply max 0 values))
-                     (if (memq 'selected flags) 'chart-share 'text-dim) 1)))
+      (with-translation (x y)
+        (draw-polyline (ui-sparkline-points values w h)
+                       (if (memq 'selected flags) 'chart-share 'text-dim) 1))))
+
+  ;; Returns a sparkline's points from (0, 0), in flonums, kept by its
+  ;; values with the size they were made for, so that a sparkline drawn
+  ;; again computes and allocates nothing.
+  (define (ui-sparkline-points values w h)
+    (let ([kept (eq-hashtable-ref ui-sparklines values #f)])
+      (if (and kept (eqv? (vector-ref kept 0) w) (eqv? (vector-ref kept 1) h))
+          (vector-ref kept 2)
+          (let ([points (map (lambda (p) (cons (inexact (car p))
+                                               (inexact (cdr p))))
+                             (ui-chart-points 0 0 w h values
+                                              (apply max 0 values)))])
+            (eq-hashtable-set! ui-sparklines values (vector w h points))
+            points))))
+
+  ;; What ui-sparkline-points made, by the values: a cache.
+  (define ui-sparklines (make-weak-eq-hashtable))
 
   ;; series: ((color value ...) ...), each oldest first over one span and
   ;; scaled to its own largest value, drawn in a well.
@@ -1042,24 +1179,25 @@
   ;; swatch and its label, as many as fit in w.
   (define-part (ui-draw-legend x y w h flags keys)
     (let ([lh (font-line-height 'ui-small)] [end (+ x w)])
-      (fold-left (lambda (lx k)
-                   (let ([kw (ui-legend-key-width (cdr k))])
-                     (if (> (+ lx kw) end)
-                         lx
-                         (begin
-                           (fill-box lx (+ y (/ (- h lh) 2) 2) (- lh 4) (- lh 4)
-                                     (car k))
-                           (draw-text (+ lx lh)
-                                      (ui-text-y (+ y (/ (- h lh) 2)) 'ui-small)
-                                      (cdr k) 'text-dim 'ui-small)
-                           (+ lx kw 12)))))
-                 x keys)))
+      (ui-with-centered (kx ky) (x y 0 h 0 lh)
+        (let each ([ks keys] [lx kx])
+          (if (null? ks)
+              lx
+              (let ([kw (ui-legend-key-width (cdar ks))])
+                (if (> (+ lx kw) end)
+                    (each (cdr ks) lx)
+                    (begin
+                      (fill-box lx (+ ky 2) (- lh 4) (- lh 4) (caar ks))
+                      (draw-text (+ lx lh) (ui-text-y ky 'ui-small) (cdar ks)
+                                 'text-dim 'ui-small)
+                      (each (cdr ks) (+ lx kw 12))))))))))
 
   (define (ui-legend-key-width label)
     (+ (font-line-height 'ui-small) 4 (text-width label 'ui-small)))
 
   ;; Returns (values w h) for all of its keys in a row.
   (define-part (ui-legend-size keys)
-    (values (+ (apply + (map (lambda (k) (ui-legend-key-width (cdr k))) keys))
+    (values (+ (fold-left (lambda (sum k) (+ sum (ui-legend-key-width (cdr k))))
+                          0 keys)
                (* 12 (max 0 (- (length keys) 1))))
             (font-line-height 'ui-small))))

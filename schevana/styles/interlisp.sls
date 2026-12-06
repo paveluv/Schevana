@@ -95,14 +95,13 @@
   ;; of paper. The thumb is a box of ink over the part in view, with its
   ;; inside, 1 pixel in at the sides and 2 at the ends, in a 12.5 % shade
   ;; (WINDOWSCROLL:368, :569-641).
-  (define (interlisp-scrollbar x y w h flags start size)
+  (define (interlisp-scrollbar x y w h flags off content view)
     (fill-box x y w h 'text)
     (fill-box (+ x 1) (+ y 1) (- w 2) (- h 2) 'window-bg)
-    (apply (lambda (tx ty tw th)
-             (fill-box (+ tx 2) ty (- tw 4) th 'text)
-             (fill-box (+ tx 3) (+ ty 2) (- tw 6) (- th 4)
-                       'interlisp-scroll-shade))
-           (cdr (assq 'thumb (ui-scrollbar-areas x y w h start size)))))
+    (let-values ([(tx ty tw th k0 kl)
+                  (ui-scrollbar-areas x y w h off content view)])
+      (fill-box (+ tx 2) ty (- tw 4) th 'text)
+      (fill-box (+ tx 3) (+ ty 2) (- tw 6) (- th 4) 'interlisp-scroll-shade)))
 
   ;; Medley's ghost box for Move and Shape: 2 pixels of GRAYSHADE, a 50 %
   ;; pattern, inverting what is under it (HLDISPLAY:817-841, :982, :1036).

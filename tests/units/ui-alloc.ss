@@ -75,6 +75,136 @@
                    (- f base) base (- t f) (- b base))
            (and (<= (- f base) 32) (<= (- t f) (+ (- b base) 32))))))
 
+;; Labels centered in odd gaps (a table's 31-pixel rows hold 18-pixel
+;; lines), cells, a table's cells and its headings' tooltips, a legend, a
+;; sparkline, a wrapped hint and a toolbar's walk, each against what draws
+;; nothing of it.
+(define ui-alloc-test-rows
+  (map (lambda (i) (list (format "row ~a" i) (number->string (* 1000 i))))
+       (iota 5)))
+
+;; Returns a table's draw: its columns with tooltips or none, its cells
+;; drawn or not.
+(define (ui-alloc-test-table tips? cells?)
+  (lambda (ui w h)
+    (ui-table ui 't 0 0 w h
+              (if tips?
+                  '((name "Name" 150 "Its name") (n "N" 100 right "A number"))
+                  '((name "Name" 150) (n "N" 100 right)))
+              ui-alloc-test-rows #f (lambda (row) #f)
+              (lambda (row key cx cy cw ch flags)
+                (when cells?
+                  (ui-draw-cell cx cy cw ch flags
+                                (if (eq? key 'name) (car row) (cadr row))))))))
+
+(define ui-alloc-test-items
+  (map (lambda (i) (list 60 24 (lambda (x y w h) #f))) (iota 3)))
+
+(let* ([labels (ui-alloc-test-window
+                "Labels"
+                (lambda (ui w h)
+                  (do ([i 0 (+ i 1)]) ((= i 10))
+                    (ui-draw-label 10 (* i 10) 201 21 '(center) "A label")
+                    (ui-draw-label 10 (* i 10) 200 20 '(right dim) "A label")
+                    (ui-draw-cell 0 (* i 10) 101 31 '(right) "1234"))))]
+       [bare (ui-alloc-test-window "Bare" (ui-alloc-test-table #f #f))]
+       [full (ui-alloc-test-window "Full" (ui-alloc-test-table #t #t))]
+       [charts (ui-alloc-test-window
+                "Charts"
+                (lambda (ui w h)
+                  (ui-draw-legend 0 0 w 20 '()
+                                  '((chart-1 . "windows") (chart-3 . "procs")))
+                  (ui-draw-sparkline 0 30 100 20 '() '(1 3 2 5 4 6))
+                  (ui-draw-label 0 60 200 0 '(hint wrap)
+                                 "A hint of some words that wraps onto more \
+                                  than one line, as hints do")))]
+       [bar (ui-alloc-test-window
+             "Bar"
+             (lambda (ui w h) (ui-toolbar 0 0 w ui-alloc-test-items)))]
+       [surface (ui-alloc-test-window
+                 "Surface"
+                 (lambda (ui w h) (ui-draw-surface 0 0 w 40 '(toolbar))))]
+       [none (ui-alloc-test-window "None" (lambda (ui w h) #f))]
+       [other (ui-alloc-test-window "Other" (lambda (ui w h) #f))])
+  (steps 2)
+  (let ([base (ui-alloc-test-least none)]
+        [l (ui-alloc-test-least labels)]
+        [b (ui-alloc-test-least bare)]
+        [f (ui-alloc-test-least full)]
+        [c (ui-alloc-test-least charts)]
+        [t (ui-alloc-test-least bar)]
+        [s (ui-alloc-test-least surface)])
+    (for-each close-window! (list labels bare full charts bar surface none
+                                  other))
+    (steps 1)
+    ;; in the hacker edition, where the kit's names and Chez's are names at
+    ;; "/" that may be redefined, its arithmetic is calls, which allocate
+    ;; some (the flame's walk below, too)
+    (check (format "labels centered on half pixels, and cells, allocate \
+                    nothing; a table's cells and its headings' tooltips \
+                    nothing past its own; a legend, a sparkline and a hint \
+                    drawn again nothing; a toolbar's walk over its items \
+                    nothing past its surface (~a, ~a past ~a, ~a, ~a past ~a \
+                    bytes; a draw with none ~a)"
+                   (- l base) f b (- c base) t s base)
+           (if test-hacker?
+               (and (<= l (+ base 4096)) (<= f (+ b 2048))
+                    (<= c (+ base 512)) (<= t (+ s 256)))
+               (and (<= l base) (<= f b) (<= c base) (<= t s))))))
+
+;; Widgets whose regions' handlers are made once (ui-on), and their state
+;; kept in their ui: tabs, a button, a toolbar of them, a stream and a
+;; table that scrolls, its bar shown.
+(define ui-alloc-test-stream
+  (ui-stream-new 64 1 '(("late" chart-flag))))
+(define ui-alloc-test-tabs '(("One" . one) ("Two" . two) ("Three" . three)))
+(define ui-alloc-test-numbers (iota 20))
+(define (ui-alloc-test-nothing . args) #f)
+
+(let* ([tabs (ui-alloc-test-window
+              "Tabs"
+              (lambda (ui w h)
+                (ui-tabs ui 'tabs 0 0 28 ui-alloc-test-tabs 'one
+                         ui-alloc-test-nothing)
+                (ui-button ui 'b 200 0 80 28 "Press" ui-alloc-test-nothing)))]
+       [stream (ui-alloc-test-window
+                "Stream"
+                (lambda (ui w h)
+                  (ui-stream ui 's ui-alloc-test-stream 0 0 w h 63 0 100 '()
+                             '((0 . chart-1)) 3)))]
+       [table (ui-alloc-test-window
+               "Table"
+               (lambda (ui w h)
+                 (ui-table ui 't 0 0 w h '((name "Name" 150) (n "N" 100 right))
+                           ui-alloc-test-numbers #f ui-alloc-test-nothing
+                           (lambda (row key cx cy cw ch flags)
+                             (ui-draw-cell cx cy cw ch flags
+                                           (ui-number-text row))))))]
+       [none (ui-alloc-test-window "None" (lambda (ui w h) #f))]
+       [other (ui-alloc-test-window "Other" (lambda (ui w h) #f))])
+  (ui-stream-send! ui-alloc-test-stream 0 63 (lambda (seq j) (* 10 seq)))
+  ;; the pointer off them all: a row under it has a flag more
+  (inject! '(mouse-move 3000 3000))
+  (steps 2)
+  (let ([base (ui-alloc-test-least none)]
+        [t (ui-alloc-test-least tabs)]
+        [s (ui-alloc-test-least stream)]
+        [b (ui-alloc-test-least table)])
+    (for-each close-window! (list tabs stream table none other))
+    (ui-stream-release! ui-alloc-test-stream)
+    (steps 1)
+    ;; the table's bar keeps a few bytes: its thumb's flags; the stream
+    ;; counts none under 10.4.1 and 48 bytes under 10.0.0
+    (check (format "tabs and a button, a stream drawn again and a table that \
+                    scrolls make no closure for their regions and keep what \
+                    their handlers read: past a draw with none (~a), they \
+                    allocate ~a, ~a and ~a bytes"
+                   base (- t base) (- s base) (- b base))
+           (if test-hacker?
+               (and (<= t (+ base 2048)) (<= s (+ base 2048))
+                    (<= b (+ base 4096)))
+               (and (<= t base) (<= s (+ base 64)) (<= b (+ base 64)))))))
+
 ;; A tree of 3 levels below its root, 4 children each, as a flame and a
 ;; treemap draw them: (label value child ...).
 (define ui-alloc-test-tree

@@ -329,14 +329,16 @@
 ;;; What the core's drawing allocates of its own, beneath every app: a
 ;;; list's recording, a window's handler call and the drawing primitives.
 ;;; Each budget is what it is made of, measured here: a winder, a guard, a
-;;; parameterize, a flonum.
+;;; flonum.
+;; An alpha of a fraction, as the charts' levels have: a global, so that
+;; the drawing below that names it is no closure.
+(define allocation-test-fraction (alpha 'accent 11/35))
+
 (let* ([l (gpu-list-new)]
        [win (open-window "Floor" 'size '(100 . 60) 'pos '(40 . 40)
                          'draw (lambda (win w h) (void)))]
        [winder (allocation-least 20 (lambda () (dynamic-wind void void void)))]
        [guard (allocation-least 20 (lambda () (safely 'test void)))]
-       [bound (allocation-least 20 (lambda ()
-                                     (parameterize ([current-window win]) #f)))]
        [flonum 16]
        [draw (lambda () (window-call win 'draw 100 60))]
        [empty (allocation-least 20 (lambda () (record-list! l void)))]
@@ -349,7 +351,11 @@
                          ;; a fractional radius, as wide as half the box
                          (fill-box 10 40 5 96 'accent 2.5)
                          (draw-line 0 0 100 50 'text)
-                         (draw-text 10 10 "Whole" 'text 'ui)))))]
+                         (draw-text 10 10 "Whole" 'text 'ui)
+                         (fill-box 10 10 20 20 allocation-test-fraction)
+                         ;; text centered in an odd gap
+                         (with-halves (1 1)
+                           (draw-text 10 30 "Half" 'text 'ui))))))]
        [half (allocation-least
               20 (lambda ()
                    (record-list!
@@ -371,9 +377,10 @@
   (check (format "recording a list allocates only the winder that puts back \
                   what it nests in (~a bytes; a winder ~a)" empty winder)
          (<= empty winder))
-  (check (format "a box (its corners' radius whole or not), a line and text \
-                  at whole coordinates allocate nothing past the recording \
-                  (~a bytes past it); at \
+  (check (format "a box (its corners' radius whole or not, its color under \
+                  an alpha of a fraction), a line and text at whole \
+                  coordinates, and moved by half pixels, allocate nothing \
+                  past the recording (~a bytes past it); at \
                   fractional ones, only the flonums of their sums (~a); a \
                   color under alpha, its pair (~a); text-width nothing (~a)"
                  (- whole empty) (- half empty) (- faint empty) width)
@@ -382,8 +389,10 @@
               (<= (- faint empty) flonum)
               (= width 0)))
   (check (format "a window's handler call is timed by core1's timer, with \
-                  no engine (~a bytes): it allocates a guard, the binding of \
-                  its window, the profiler's span and its closures (~a bytes \
-                  past the recording; a guard ~a, a binding ~a)"
-                 engine (- called empty) guard bound)
-         (<= (- called empty) (+ guard bound 512))))
+                  no engine (~a bytes): it allocates only its guard, the \
+                  escape and the handler that safely's has too, and no \
+                  closure, no list of its arguments and no binding of its \
+                  window or theme (~a bytes past the recording; the guard \
+                  ~a)"
+                 engine (- called empty) guard)
+         (<= (- called empty) guard)))

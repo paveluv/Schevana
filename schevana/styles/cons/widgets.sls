@@ -18,7 +18,8 @@
                 fill-polygon font font-line-height text-width theme with-clip)
           (only (schevana kits text) text-widest text-draw-centered text-fit)
           (only (schevana kits ui) ui-draw-dim ui-draw-table-row ui-tree-areas
-                ui-scrollbar-areas ui-flow ui-chip-size ui-small-glyph-size
+                ui-scrollbar-areas ui-scrollbar-thumb ui-flow ui-chip-size
+                ui-small-glyph-size
                 ui-text-box-top ui-scrollbar-width ui-text-box-areas
                 ui-control-height ui-checkbox-box ui-button-size* ui-draw-glyph
                 ui-glyph-size)
@@ -419,20 +420,22 @@
   ;; the mouse. Its region is the thumb and g beyond it, so that against an
   ;; edge (a well's, a window's) the thumb keeps g from that edge; the
   ;; track keeps g from the ends of the view.
-  (define (cons-scrollbar-areas x y w h start size)
-    (let* ([g (cons-space)] [tw (max 1 (- w g))] [l (max 0 (- h g g))]
-           [th (min l (max (* 2 (font-line-height 'ui)) (* size l)))])
-      (list (list 'thumb x
-                  (+ y g (if (< size 1) (* (- l th) (/ start (- 1 size))) 0))
-                  tw th))))
+  (define (cons-scrollbar-areas x y w h off content view)
+    (let ([g (cons-space)])
+      (let-values ([(ty th) (ui-scrollbar-thumb
+                             (+ y g) (max 0 (- h g g))
+                             (* 2 (font-line-height 'ui)) off content view)])
+        (values x ty (max 1 (- w g)) th y h))))
 
-  (define (cons-scrollbar x y w h flags start size)
-    (let* ([t (cdr (assq 'thumb (ui-scrollbar-areas x y w h start size)))]
-           [g (cons-space)] [tw (caddr t)]
-           [hot? (or (memq 'hover flags) (memq 'pressed flags))])
-      (fill-box (+ x (quotient tw 2)) (+ y g) 1 (max 0 (- h g g)) 'text-faint)
-      (fill-box x (cadr t) tw (cadddr t) (if hot? 'cons-ink 'window-bg))
-      (cons-ring! x (cadr t) tw (cadddr t) 'cons-ink 1)))
+  (define (cons-scrollbar x y w h flags off content view)
+    (let-values ([(tx ty tw th k0 kl)
+                  (ui-scrollbar-areas x y w h off content view)])
+      (let ([g (cons-space)]
+            [hot? (or (memq 'hover flags) (memq 'pressed flags))])
+        (fill-box (+ x (quotient tw 2)) (+ y g) 1 (max 0 (- h g g))
+                  'text-faint)
+        (fill-box x ty tw th (if hot? 'cons-ink 'window-bg))
+        (cons-ring! x ty tw th 'cons-ink 1))))
 
   ;; A slider is a line, filled in accent up to its value; its knob is a
   ;; small cell, bold under the mouse. A painted track (Settings' colors)
